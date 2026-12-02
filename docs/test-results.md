@@ -94,6 +94,16 @@ strange file name.
 | The orchestration (`run.js`) | Tested with a fake runner for every failure mode (crash after a partial report, hang, nothing written, stale report, missing binary) **and** with real `node --test` runs. |
 | The recipes for playwright, cypress, pytest, rspec, jest, webdriverio | The command lines come from each tool's documentation and are pinned by tests, but **have not been run against the real tool**. The `node` recipe has — it caught a real bug (reporter flags placed after a file name are silently ignored). Run `run.js` once per framework you use, and if a flag is off the failure is loud: exit 3 with the framework's own output on stderr. |
 
+**Vitest (found by the Closet pilot, 2026-12-02).** Vitest's `--reporter=json` is Jest-shaped and the Jest parser reads it (a real 2.1.9 report is in
+`tests/fixtures/results/real/vitest-2.1.9.results.json`), but two things were wrong or missing until a real run showed them:
+
+- Every Vitest stack carries a `runWithTimeout` frame, and the parser scanned the whole failure text for "timeout", so **every Vitest failure was a
+  timeout** and triage called a plain assertion failure `undetermined / CONSISTENT_TIMEOUT`. Fixed: only the failure's message, with the stack frames
+  removed, may say it timed out.
+- There is **no `vitest` recipe**: `run.js` / `orchestrate.js` cannot launch it (`--framework` takes playwright, cypress, pytest, rspec, jest, webdriverio,
+  node). A Vitest report you produce yourself (`vitest run --reporter=json --outputFile=…`) can be normalized and classified by hand
+  (`normalize.js`, `classify.js --run … --rerun …`), but the re-runs and the tracker plan are not wired for it.
+
 Mutation checks (breaking the code on purpose and confirming a test fails) cover the parsers (20 mutants) and the
 runner (12); the ones that survived the first round each exposed a missing test, now added.
 

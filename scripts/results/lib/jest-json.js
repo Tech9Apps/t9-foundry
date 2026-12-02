@@ -22,7 +22,10 @@ function parse(src, opts) {
       if (t.status === 'failed') {
         const msgs = (a.failureMessages || []).map(stripAnsi);
         const full = msgs.join('\n');
-        t.error = { message: truncate(firstLine(full) || 'failed', 1000), kind: isTimeout(full) ? 'timeout' : 'failure' };
+        // Only what the failure SAYS may call it a timeout, never a stack frame: every Vitest stack contains its own `runWithTimeout` frame, which made
+        // every Vitest failure a timeout (found by the Closet pilot, 2026-12-02; tests/fixtures/results/real/vitest-2.1.9.results.json).
+        const said = full.split('\n').filter((l) => !/^\s+at\s/.test(l)).join('\n');
+        t.error = { message: truncate(firstLine(full) || 'failed', 1000), kind: isTimeout(said) ? 'timeout' : 'failure' };
         if (full && full !== t.error.message) t.error.details = truncate(full);
       }
       tests.push(t);

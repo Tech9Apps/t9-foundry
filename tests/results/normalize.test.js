@@ -108,6 +108,27 @@ test('Playwright JSON: statuses, flaky-after-retry, timeout, skipped, ANSI strip
   assert.equal(fail.line, 22);
 });
 
+// Found by the Closet pilot (2026-12-02): Vitest's `--reporter=json` is Jest-shaped, and every failure's stack contains Vitest's own `runWithTimeout`
+// frame. Scanning the whole failure text for "timeout" made EVERY Vitest failure a timeout, so triage called a plain assertion failure
+// `undetermined / CONSISTENT_TIMEOUT` and it could never be a product-bug. Only the failure's message may say it timed out, never a stack frame.
+test('Jest-shaped JSON from real Vitest 2.1.9: an assertion failure is a failure, not a timeout, even though its stack has a runWithTimeout frame', () => {
+  const r = norm(path.join('real', 'vitest-2.1.9.results.json'));
+  assert.equal(r.format, 'jest-json');
+  assert.deepEqual(r.totals, { total: 2, passed: 1, failed: 1, skipped: 0 });
+  const failed = r.tests.find((t) => t.status === 'failed');
+  assert.match(failed.error.details, /runWithTimeout/, 'the real stack really does carry that frame');
+  assert.equal(failed.error.kind, 'failure');
+  assert.match(failed.error.message, /^AssertionError: expected true to be false/);
+});
+
+test('Jest-shaped JSON: a failure whose MESSAGE says it timed out is still a timeout (Vitest and Jest wording)', () => {
+  const doc = (message) => JSON.stringify({ testResults: [{ name: '/work/a.test.ts', assertionResults: [{ title: 't', fullName: 't', status: 'failed', ancestorTitles: [], failureMessages: [message] }] }] });
+  const kind = (message) => parseText(doc(message), 'jest-json', {}).tests[0].error.kind;
+  assert.equal(kind('Error: Test timed out in 5000ms.\nIf this is a long-running test, pass a timeout value as the last argument.\n    at runWithTimeout (/work/node_modules/@vitest/runner/dist/index.js:39:7)'), 'timeout');
+  assert.equal(kind('thrown: "Exceeded timeout of 5000 ms for a test."\n    at Object.<anonymous> (/work/a.test.ts:3:1)'), 'timeout');
+  assert.equal(kind('AssertionError: expected 1 to be 2\n    at runWithTimeout (/work/node_modules/@vitest/runner/dist/index.js:39:7)'), 'failure');
+});
+
 test('Jest JSON: pending counts as skipped, ancestors become the suite, a file that failed to run is not lost', () => {
   const r = norm('jest.json');
   assert.equal(r.format, 'jest-json');
