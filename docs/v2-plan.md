@@ -171,12 +171,12 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 
 ## Decisions needed
 
-1. **Headless Jira:** REST + API token adapter (recommended) vs. requiring an MCP-capable runner. Needs a service account / token owner. **Open:** Jira is descoped in Phase 1 (MCP, interactive only) until this is decided.
+1. **Headless Jira:** REST + API token adapter (recommended) vs. requiring an MCP-capable runner. Needs a service account / token owner. **Decided (2026-12-02):** Jira is out of the v2.0 autonomous run: there is no Jira project to verify a REST adapter against. It stays on the Atlassian MCP, interactive only; revisit when a Jira project is available.
 2. **Ledger format:** JSONL files (zero deps, diffable, recommended to start) vs. SQLite (queries, trend data; adds a dependency). Committed to the repo, gitignored, or stored as a CI artifact? **Decided (Phase 3):** JSONL, gitignored (`.qa-ledger/`); see [phase-3-design.md](./phase-3-design.md).
 3. **Trigger hosting:** GitHub Actions only (recommended — already used for CI) vs. a small always-on service for ticket webhooks. **Open:** gates Phase 4.
-4. **Initial tier defaults for the pilot project:** recommended `draftTests=auto`, `postResults=auto`, everything else `propose`, loosen after N clean runs. **Open:** gates Phase 4.
+4. **Initial tier defaults for the pilot project:** recommended `draftTests=auto`, `postResults=auto`, everything else `propose`, loosen after N clean runs. **Decided for the pilot (2026-12-02):** `fileBug=auto` on the Closet sandbox, where the downside of a wrong filing is a stray issue in a personal repo, to generate the evidence; the defaults shipped for real teams stay as proposed here and are set from that evidence. **Open:** the numeric definition of "N clean runs".
 5. **Self-heal in v2.0 or deferred to v2.1?** It is the highest-risk autonomous action; deferring it still satisfies "fully agentic" for run/triage/report/file. **Decided:** in v2.0, off by default (built in Phase 2).
-6. **Which pilot project/tracker/staging** do we run the first real autonomous cycle against? **Open:** gates Phase 4 and its verification pass.
+6. **Which pilot project/tracker/staging** do we run the first real autonomous cycle against? **Decided (2026-12-02):** the pilot is `jgifford78/Closet` (a public personal PWA: GitHub Issues as the tracker, Vitest plus a new Playwright suite). Its production is the GitHub Pages site `https://jgifford78.github.io/Closet/`, which redeploys on every push to `main`: the harness works in a scratch clone and never pushes to it.
 
 ## Recommended first cut
 
