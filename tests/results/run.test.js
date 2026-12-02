@@ -16,11 +16,14 @@ const read = (f) => fs.readFileSync(f, 'utf8');
 
 // A stand-in for child_process.spawn: records the call, optionally writes a report where the framework
 // recipe says it will go, then "exits".
-function fakeSpawn({ code = 0, report, writeTo = 'playwright', hang = false, spawnError } = {}) {
+function fakeSpawn({ code = 0, report, writeTo = 'playwright', hang = false, spawnError, output = {} } = {}) {
   const calls = [];
   const spawn = (command, args, options) => {
     calls.push({ command, args, options });
     const child = new EventEmitter();
+    // with stdio 'pipe' the real child has these; `output` ({ stdout, stderr }) is what the runner "printed" before it exited
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
     child.killed = false;
     child.kill = () => { child.killed = true; setImmediate(() => child.emit('close', null, 'SIGKILL')); };
     setImmediate(() => {
@@ -30,6 +33,8 @@ function fakeSpawn({ code = 0, report, writeTo = 'playwright', hang = false, spa
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.copyFileSync(path.resolve(FIX, report), target); // `report` is a fixture name or an absolute path
       }
+      if (output.stdout) child.stdout.emit('data', Buffer.from(output.stdout));
+      if (output.stderr) child.stderr.emit('data', Buffer.from(output.stderr));
       if (!hang) child.emit('close', code, null);
       return undefined;
     });
@@ -60,11 +65,63 @@ test('a failing run: exit 1, runner output kept off stdout, result.json equals w
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('--quiet discards the runner output instead of sending it to stderr', async () => {
+test('--quiet keeps the runner output off stderr: it is piped, not inherited', async () => {
   const dir = tmp();
-  const r = await run(base(dir, ['--quiet']), { code: 1, report: 'playwright.json' });
-  assert.equal(r.calls[0].options.stdio, 'ignore');
+  const r = await run(base(dir, ['--quiet']), { code: 1, report: 'playwright.json', output: { stdout: 'noise' } });
+  assert.deepEqual(r.calls[0].options.stdio, ['ignore', 'pipe', 'pipe']);
+  assert.equal(r.err, '', 'nothing reaches stderr');
   assert.equal(r.code, 1);
+  assert.equal(r.json.error, undefined, 'a run that produced a report does not carry the runner output');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('--quiet, and the runner wrote no report: NO_REPORT carries the runner\'s own words so the real reason is not lost', async () => {
+  const dir = tmp();
+  const r = await run(base(dir, ['--quiet']), { code: 1, output: { stderr: 'No test files found, exiting with code 1\n' } });
+  assert.equal(r.code, 3);
+  assert.equal(r.json.error.code, 'NO_REPORT');
+  assert.match(r.json.error.runnerOutput, /No test files found/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('--quiet keeps only the end of a long output, because that is where a runner says why it stopped', async () => {
+  const dir = tmp();
+  const long = `${'x'.repeat(50000)}\nthe real reason: port 4173 is in use\n`;
+  const r = await run(base(dir, ['--quiet']), { code: 1, output: { stdout: long } });
+  const kept = r.json.error.runnerOutput;
+  assert.ok(kept.length <= 4000, `kept ${kept.length} characters`);
+  assert.match(kept, /the real reason: port 4173 is in use\n$/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('--quiet: a leftover process holding the output pipe open does not make the run wait out its timeout', async () => {
+  const dir = tmp();
+  // the runner exits, but 'close' never comes because (as with a background server it started) something still holds the pipe
+  const spawn = () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    setImmediate(() => {
+      child.stderr.emit('data', Buffer.from('Error: no tests found'));
+      child.emit('exit', 1, null);
+    });
+    return child;
+  };
+  let out = '';
+  const started = Date.now();
+  const code = await main({ argv: base(dir, ['--quiet', '--timeout-ms', '60000']), env: {}, spawn, stdout: { write: (s) => { out += s; } }, stderr: { write: () => {} } });
+  assert.ok(Date.now() - started < 5000, 'it did not wait for a close that never comes');
+  assert.equal(code, 3);
+  assert.match(JSON.parse(out).error.runnerOutput, /no tests found/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('without --quiet nothing is captured: the output already went to stderr', async () => {
+  const dir = tmp();
+  const r = await run(base(dir), { code: 1, output: { stderr: 'boom' } });
+  assert.equal(r.json.error.code, 'NO_REPORT');
+  assert.equal(r.json.error.runnerOutput, undefined);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
