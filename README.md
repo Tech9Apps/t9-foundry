@@ -246,7 +246,7 @@ Key fields:
 | `codeRepository.localPath` | Path to your local app repo clone |
 | `environments.testEnvironmentBaseUrl` | Your **staging** URL — never production |
 | `productionProtection.prodUrlPatterns` | Regex patterns matching your production URLs |
-| `testFramework.type` | `playwright`, `cypress`, `selenium`, `webdriverio`, `jest`, `pytest`, `rspec`, or `other` |
+| `testFramework.type` | `playwright`, `cypress`, `selenium`, `webdriverio`, `jest`, `vitest`, `pytest`, `rspec`, or `other` |
 
 Use `/reconfigure` to update any single value after initial setup.
 

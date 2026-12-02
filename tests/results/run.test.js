@@ -335,6 +335,23 @@ test('recipes honour specs, config path and headed — and pass each as its own 
   assert.deepEqual(plan({ framework: 'webdriverio', outDir: 'o', configPath: 'wdio.conf.js', specs: ['a', 'b'] }).args, ['wdio', 'wdio.conf.js', '--spec', 'a', 'b']);
 });
 
+// Vitest (added after the Closet pilot, 2026-12-02: `run.js` could not launch it). The flags were run against a real Vitest 2.1.9: with several reporters the
+// output file must be named per reporter (`--outputFile.json=`); a bare `--outputFile=` is for a single reporter. `run` (not watch mode) exits when done.
+test('vitest: runs once, keeps the console reporter, writes Jest-shaped JSON to a named file, and passes specs and the config as their own arguments', () => {
+  const v = plan({ framework: 'vitest', outDir: 'o', specs: ['src/a.test.ts', 'my spec; echo hi.ts'], configPath: 'vite.config.ts' });
+  assert.equal(v.command, 'npx');
+  assert.deepEqual(v.args.slice(0, 2), ['vitest', 'run']);
+  assert.ok(v.args.includes('src/a.test.ts') && v.args.includes('my spec; echo hi.ts'), 'each spec is its own argument');
+  assert.deepEqual(v.args.slice(v.args.indexOf('--config')), ['--config', 'vite.config.ts', ...v.args.slice(v.args.indexOf('--config') + 2)]);
+  assert.ok(v.args.includes('--reporter=default') && v.args.includes('--reporter=json'));
+  assert.ok(v.args.includes(`--outputFile.json=${v.results}`));
+  assert.ok(!v.args.some((a) => /^--outputFile=/.test(a)), 'a bare --outputFile is for one reporter only');
+  assert.equal(v.format, 'jest-json');
+  assert.ok(path.isAbsolute(v.results));
+  assert.equal(plan({ framework: 'vitest', outDir: 'o', testDir: 'src' }).args[2], 'src'); // a directory filter when no spec is named
+  assert.equal(plan({ framework: 'vitest', outDir: 'o', testDir: 'src', specs: ['x.test.ts'] }).args[2], 'x.test.ts'); // specs beat the directory
+});
+
 // --- the previous run must never stand in for this one ---------------------------------------------------
 const resultFile = (dir) => path.join(dir, 'qa', 'result.json');
 

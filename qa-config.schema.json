@@ -166,7 +166,7 @@
       "properties": {
         "type": {
           "type": "string",
-          "enum": ["playwright", "cypress", "selenium", "webdriverio", "jest", "pytest", "rspec", "other"]
+          "enum": ["playwright", "cypress", "selenium", "webdriverio", "jest", "vitest", "pytest", "rspec", "other"]
         },
         "configPath": { "type": "string" },
         "testDir": { "type": "string" }

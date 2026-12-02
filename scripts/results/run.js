@@ -4,7 +4,7 @@
 // Run the project's tests so they emit a structured report, then normalize it. This replaces scraping
 // "5 passed, 1 failed" out of console output.
 //
-//   node scripts/results/run.js [--framework playwright|cypress|pytest|rspec|jest|webdriverio|node]
+//   node scripts/results/run.js [--framework playwright|cypress|pytest|rspec|jest|vitest|webdriverio|node]
 //                               [--test-dir D] [--config-file F] [--spec S]... [--headed]
 //                               [--out qa-results] [--cwd D] [--config qa-config.json]
 //                               [--timeout-ms N] [--quiet] [--allow-all-skipped] [--dry-run]
