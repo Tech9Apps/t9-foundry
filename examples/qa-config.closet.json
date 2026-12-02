@@ -1,0 +1,49 @@
+{
+  "$schema": "../qa-config.schema.json",
+  "project": {
+    "name": "Closet (pilot)",
+    "description": "Personal outfit-matcher PWA (React 18 + Vite + TypeScript). Pilot target for the v2 autonomous QA loop; its production is the GitHub Pages site, which a push to main redeploys."
+  },
+  "ticketSource": {
+    "type": "github",
+    "github": {
+      "repo": "jgifford78/Closet",
+      "tokenEnvVar": "CLOSET_QA_TOKEN",
+      "testLabelName": "test-case"
+    }
+  },
+  "codeRepository": {
+    "type": "github",
+    "localPath": "../closet",
+    "github": {
+      "repo": "jgifford78/Closet"
+    }
+  },
+  "environments": {
+    "testEnvironmentBaseUrl": "http://localhost:4173/Closet/",
+    "testEnvironmentName": "localhost",
+    "approvedEnvironments": ["localhost"]
+  },
+  "productionProtection": {
+    "prodUrlPatterns": [
+      "://jgifford78\\.github\\.io(/|:|$)"
+    ],
+    "blockOnSuspiciousUrls": true,
+    "mode": "enforce",
+    "allowedUrlPatterns": []
+  },
+  "testFramework": {
+    "type": "playwright",
+    "configPath": "../closet/playwright.config.ts",
+    "testDir": "../closet/e2e"
+  },
+  "ledger": {
+    "dir": ".qa-ledger"
+  },
+  "testOutput": {
+    "testPlansDir": "./test-plans",
+    "testCasesDir": "./test-cases",
+    "analysisDir": "./analysis",
+    "e2eTestsPath": "../closet/e2e"
+  }
+}
