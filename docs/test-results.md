@@ -54,6 +54,10 @@ in either: `run.js` clears its own `qa-results/raw/` **and deletes the previous 
 run (a `--dry-run` only previews and deletes nothing), so after any run that ends in exit 3 there is no `result.json`
 to be mistaken for this run's.
 
+With `--quiet` (which `orchestrate.js` always passes) the runner's own output is not printed, but the last 4000 characters of it are kept and
+come back as `error.runnerOutput` on a `NO_REPORT`: that is where a runner says *why* it wrote nothing ("No test files found", a port already in use).
+A run that did produce a report does not carry it.
+
 The runner is started in its own process group. On a timeout, and when `run.js` is stopped (Ctrl-C, SIGTERM, SIGHUP),
 the whole group is killed: `npx playwright test` is a launcher, and killing only it would leave the workers and browsers
 running into a folder the next run clears.

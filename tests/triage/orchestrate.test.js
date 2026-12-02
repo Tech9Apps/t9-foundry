@@ -119,6 +119,14 @@ describe('orchestrate: the loop', () => {
     assert.equal(fs.existsSync(path.join(r.out, 'triage.json')), false);
   });
 
+  test('what the runner said (error.runnerOutput) reaches the caller when there is no main run, since orchestrate runs the runner quietly', async () => {
+    const withWords = { ok: false, error: { ...noReport.error, runnerOutput: 'No test files found, exiting with code 1' } };
+    const s = scripted({ main: { doc: withWords, code: 3 } });
+    const r = await go({ framework: 'vitest' }, { runResults: s.runResults });
+    assert.equal(r.code, 3);
+    assert.equal(r.doc.error.runnerOutput, 'No test files found, exiting with code 1');
+  });
+
   test('a snapshot turns a missing-element failure into locator evidence (TST-1); without it the verdict is only a proposal', async () => {
     const snap = path.join(tmp(), 'page.html');
     fs.writeFileSync(snap, '<button data-testid="coupon-apply">Apply</button><input data-testid="coupon-input">');
