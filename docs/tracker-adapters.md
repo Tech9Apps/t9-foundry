@@ -167,7 +167,7 @@ regression: the vocabulary is per tracker and only as good as the words above. T
 
 | Tracker | Adapter | Verified against a mock | Verified against the real service |
 |---|:---:|:---:|:---:|
-| GitHub Issues | yes | yes | **not yet** |
+| GitHub Issues | yes | yes | **partly**: smoke test run 2026-12-02 against a real repo, 10 of 11 checks passed; the 11th (test-case retry) found a real bug, fixed and mock-verified but not re-run live (see below) |
 | ClickUp | yes | yes | **not yet** |
 | Azure DevOps | yes | yes | **not yet** |
 | GitLab | yes | yes | **not yet** |
@@ -180,6 +180,12 @@ field names or required fields that differ from the docs, process templates (Azu
 the Basic process has none), token scopes and permissions, real rate-limit and pagination behavior, and how closely
 the real search index and error bodies match the mock. When a real run disagrees with a mock, fix the adapter **and**
 the mock so the contract suite catches it next time.
+
+**What the first real GitHub run found (2026-12-02, pilot repo).** Retrying `create-test` with the same key seconds after the first attempt created a
+second test case. The adapter's idempotency lookup listed issues filtered by label (`labels=test-case,<parent>`), and the filtered list had not yet
+caught up with an issue that was created together with a brand-new label, while the unfiltered list already had it. The mock modelled search lag but
+not this. Fix: a miss in the label-scoped scan is now double-checked against the 200 newest issues, unfiltered; the mock gained a `labelLag` switch so the
+contract is held by tests. Not yet confirmed by a second live run.
 
 Known limits that follow from that, found in review and left as they are:
 

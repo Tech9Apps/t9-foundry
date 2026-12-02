@@ -6,7 +6,9 @@ function createGithubMock({ token = 'test-token', repo = 'acme/shop' } = {}) {
   const core = createCore({ checkAuth: (h) => h.authorization === `Bearer ${token}` });
   // searchLag: GitHub's search index is eventually consistent — newly created issues are absent from
   // search results until settle() is called. List endpoints are read-after-write consistent.
-  const state = { issues: new Map(), comments: new Map(), created: [], nextNumber: 1, nextCommentId: 9000, rateLimited: false, searchLag: false, unindexed: new Set() };
+  const state = { issues: new Map(), comments: new Map(), created: [], nextNumber: 1, nextCommentId: 9000, rateLimited: false, searchLag: false, unindexed: new Set(), labelLag: false, labelUnindexed: new Set() };
+  // labelLag: seen against the real API (Closet pilot, 2026-12-02): a list filtered by `labels=` can omit an issue created a moment ago, while the
+  // UNFILTERED list already has it. Issues created while labelLag is on are hidden from filtered lists until settle() is called.
   const [owner, name] = repo.split('/');
   const html = (n) => `https://github.test/${repo}/issues/${n}`;
 
@@ -38,6 +40,7 @@ function createGithubMock({ token = 'test-token', repo = 'acme/shop' } = {}) {
     const per = Math.min(Number(query.per_page) || 30, 100);
     const page = Number(query.page) || 1;
     const all = [...state.issues.values()]
+      .filter((i) => !(labels.length && state.labelUnindexed.has(i.number)))
       .filter((i) => (wantState === 'all' || i.state === wantState) && labels.every((l) => i.labels.some((x) => x.name.toLowerCase() === l)))
       .sort((a, b) => (query.direction === 'asc' ? a.number - b.number : b.number - a.number));
     return [200, all.slice((page - 1) * per, page * per)];
@@ -56,6 +59,7 @@ function createGithubMock({ token = 'test-token', repo = 'acme/shop' } = {}) {
     const number = seedIssue({ title: body.title, body: body.body || '', labels: body.labels || [], user: 'qa-bot' });
     state.created.push(number);
     if (state.searchLag) state.unindexed.add(number);
+    if (state.labelLag) state.labelUnindexed.add(number);
     return [201, state.issues.get(number)];
   });
   core.route('POST', '/repos/:owner/:repo/issues/:number/comments', ({ params, body }) => {
@@ -94,7 +98,7 @@ function createGithubMock({ token = 'test-token', repo = 'acme/shop' } = {}) {
     source: 'github', fetch: core.fetch, inject: core.inject, calls: core.calls, state, seedIssue, repo, token, baseUrl: 'https://api.github.test',
     settings: { repo },
     seedTicket,
-    settle: () => state.unindexed.clear(), // the search index catches up
+    settle: () => { state.unindexed.clear(); state.labelUnindexed.clear(); }, // the search index and the label filter catch up
     tokenEnv: 'GITHUB_TOKEN',
     createdItems: () => state.created.map((n) => ({ id: String(n), title: state.issues.get(n).title, text: state.issues.get(n).body })),
     closeAs: (id, reason) => { const i = state.issues.get(Number(id)); i.state = 'closed'; i.state_reason = reason; }, // completed | not_planned | duplicate

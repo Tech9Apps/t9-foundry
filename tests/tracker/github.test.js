@@ -102,6 +102,31 @@ describe('github: specifics', () => {
       assert.equal(mock.createdItems().length, 1);
     });
 
+    test('a retry still finds the test case when the label-filtered list has not caught up (real API, Closet pilot)', async () => {
+      const mock = createGithubMock();
+      mock.state.labelLag = true;
+      const adapter = make(mock);
+      const parent = mock.seedTicket({ title: 'Parent' });
+      const input = { parentId: parent, tcId: 'TC-001', title: 't', idempotencyKey: 'lag-TC-001' };
+      const first = await run(adapter, 'create-test', input);
+      const again = await run(adapter, 'create-test', input);
+      assert.equal(again.deduplicated, true);
+      assert.equal(again.id, first.id);
+      assert.equal(mock.createdItems().length, 1, 'no duplicate');
+    });
+
+    test('the same holds for bugs', async () => {
+      const mock = createGithubMock();
+      mock.state.labelLag = true;
+      const adapter = make(mock);
+      const input = { title: 'b', body: 'x', idempotencyKey: 'lag-bug' };
+      const first = await run(adapter, 'create-bug', input);
+      const again = await run(adapter, 'create-bug', input);
+      assert.equal(again.deduplicated, true);
+      assert.equal(again.id, first.id);
+      assert.equal(mock.createdItems().length, 1);
+    });
+
     test('the lookup lists by label (test label + parent id for tests, "bug" for bugs) and never calls search', async () => {
       const mock = createGithubMock();
       const adapter = make(mock);
@@ -109,8 +134,12 @@ describe('github: specifics', () => {
       await run(adapter, 'create-test', { parentId: parent, tcId: 'TC-001', title: 't', idempotencyKey: 'k1' });
       await run(adapter, 'create-bug', { title: 'b', body: 'x', idempotencyKey: 'k2' });
       const lists = mock.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/issues'));
-      assert.equal(lists[0].query.labels, `test-case,${parent}`);
-      assert.equal(lists[1].query.labels, 'bug');
+      const scoped = lists.filter((c) => c.query.labels);
+      assert.deepEqual(scoped.map((c) => c.query.labels), [`test-case,${parent}`, 'bug']);
+      // a miss in the scoped list is double-checked against the newest issues, unfiltered, at most two pages each (the label filter can lag)
+      const unfiltered = lists.filter((c) => !c.query.labels);
+      assert.equal(unfiltered.length, 2, 'one bounded fallback per create that found nothing');
+      assert.ok(unfiltered.every((c) => c.query.page === '1'), 'a short list ends the fallback after its first page');
       assert.ok(lists.every((c) => c.query.state === 'all'), 'closed issues count too');
       assert.ok(!mock.calls.some((c) => c.path.includes('/search/')), 'idempotency never depends on the search index');
     });

@@ -72,17 +72,28 @@ function create({ settings = {}, env = process.env, fetch, baseUrl, timeoutMs, r
   // seconds, so a retry right after a lost response would miss it and create a duplicate. Listing
   // is read-after-write consistent. It is scoped by label (a test case carries the test label and
   // its parent id; a bug carries `bug`) so it stays cheap and finds items however old they are.
+  //
+  // The label filter is not read-after-write consistent either. Seen on the real API (Closet pilot, 2026-12-02): a test case's retry, made seconds after
+  // the first attempt created it together with a brand-new label (the parent's number), missed it in the label-filtered list and created a duplicate. The
+  // UNFILTERED list had it. So a miss in the scoped scan is not believed until the newest issues have been read unfiltered: a retry is, by nature, of
+  // something created recently, so a short unfiltered scan covers exactly the case the filter can get wrong, and the scoped scan stays for old items.
+  const RECENT_PAGES = 2; // the 200 newest issues and pull requests
   async function findByKey(key, { op, input } = {}) {
     const labels = op === 'create-test' ? [testLabel, String(input.parentId)] : op === 'create-bug' ? ['bug'] : [];
-    const listPage = async (page) => {
-      const query = `state=all&sort=created&direction=desc&per_page=100&page=${page}${labels.length ? `&labels=${encodeURIComponent(labels.join(','))}` : ''}`;
+    const listPage = (withLabels) => async (page) => {
+      const query = `state=all&sort=created&direction=desc&per_page=100&page=${page}${withLabels && labels.length ? `&labels=${encodeURIComponent(labels.join(','))}` : ''}`;
       return (await call('GET', `/repos/${repo}/issues?${query}`, undefined, 'look up idempotency key')).json;
     };
-    for await (const batch of eachPage(listPage)) {
-      const hit = batch.find((i) => !i.pull_request && hasMarker(i.body, key));
-      if (hit) return { id: String(hit.number), url: hit.html_url };
-    }
-    return null;
+    const scan = async (pages, opts) => {
+      for await (const batch of eachPage(pages, opts)) {
+        const hit = batch.find((i) => !i.pull_request && hasMarker(i.body, key));
+        if (hit) return { id: String(hit.number), url: hit.html_url };
+      }
+      return null;
+    };
+    const scoped = await scan(listPage(true));
+    if (scoped || !labels.length) return scoped;
+    return scan(listPage(false), { max: RECENT_PAGES });
   }
 
   async function createTest({ parentId, tcId, title, description = '', priority, steps = [], idempotencyKey }) {
