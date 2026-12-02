@@ -278,12 +278,22 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
 ├── scripts/
 │   ├── check-prereqs.sh        # Verify your environment
 │   ├── tracker/                # Ticket-tracker adapters + CLIs (docs/tracker-adapters.md)
-│   └── results/                # Run tests and normalize their reports (docs/test-results.md)
+│   ├── results/                # Run tests and normalize their reports (docs/test-results.md)
+│   ├── triage/                 # Failure triage, planner, orchestrator, self-heal (docs/phase-2-design.md)
+│   ├── ledger/                 # Run ledger: idempotency, locks, budgets (docs/ledger.md)
+│   ├── report.js               # Summary of one run, from the ledger (docs/ledger.md)
+│   └── lib/                    # Helpers shared by the scripts
 ├── projects/                    # Saved team config profiles (/switch-project, /save-project)
 └── docs/
     ├── integration-guide.md    # Per-source setup instructions
     ├── prod-safety.md          # Production safety layer details
-    └── e2e-patterns.md         # Page object, data factory, teardown patterns
+    ├── e2e-patterns.md         # Page object, data factory, teardown patterns
+    ├── tracker-adapters.md     # The tracker adapter contract and its mocks
+    ├── test-results.md         # Structured test results
+    ├── ledger.md               # Run ledger: operator's guide
+    ├── v2-plan.md              # The v2 plan and what has shipped
+    ├── phase-2-design.md       # Failure triage and self-heal: design and what changed
+    └── phase-3-design.md       # Ledger, idempotency, reporting: design and what changed
 ```
 
 ---

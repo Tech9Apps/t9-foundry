@@ -1,6 +1,6 @@
 # tech9foundry v2 — Toward a Fully Agentic Tester
 
-**Status:** Draft for review (not implemented). Baseline: `main` @ PR #6, 73 bats tests passing.
+**Status:** Phases 0 to 3 are built (Phase 3 is in review as PR #13); Phase 4 (autonomy) and Phase 5 are not started. This plan was written against `main` @ PR #6 with 73 bats tests; the suite is 415 at the end of Phase 3. The status note under each phase is the record of what shipped, and the original text is kept below it.
 
 ## Goal
 
@@ -40,6 +40,8 @@ These are things I verified while reading the repo for this plan — they are wh
 
 Fix what is wrong today and make unattended runs *safe to attempt*.
 
+> **Status — built and merged (PR #7).** Enforce mode, `scripts/preflight.sh`, hook paths from `$CLAUDE_PROJECT_DIR`, the repaired allowlist with its lint, and Layer 5 parity across frameworks (the bullets below; see `tests/settings-lint.bats` and `tests/preflight.bats`). The same PR added the embedded demo project (`demo/`), which this plan did not list.
+
 - **Hooks resolve from `$CLAUDE_PROJECT_DIR`** in `.claude/settings.json` (F1). Add a bats test that parses `settings.json` and asserts every hook path exists.
 - **Repair the allowlist** (F2): patterns for the new curl flag set, Azure (`-u`), `gh issue comment/create`, and a **lint test** that extracts every `curl`/`gh` line from `.claude/commands/*.md` and asserts it matches an allow rule (extends the existing `wording-lint.bats`).
 - **Enforce mode** (F3): `productionProtection.mode: "warn" | "enforce"` in the schema. `QA_AUTONOMOUS=1` forces `enforce`. In enforce:
@@ -57,7 +59,7 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 > |---|---|---|
 > | 1 | Tracker adapters | **Done** for GitHub, ClickUp, Azure DevOps, GitLab, Bitbucket. **Jira is descoped:** it stays on the Atlassian MCP (interactive only) until the headless-auth approach is decided. |
 > | 2 | Mock trackers | **Done**, as in-process `fetch` mocks rather than HTTP servers (faster, deterministic, and the dev sandbox cannot bind ports), with failure injection. |
-> | 3 | Artifact schemas | **Done** for ticket, search/create/link/comment results, errors, tool inputs, test-keys, **bug receipt** and **run result**. The ledger record waits for Phase 3. |
+> | 3 | Artifact schemas | **Done** for ticket, search/create/link/comment results, errors, tool inputs, test-keys, **bug receipt** and **run result**. The ledger record schema (`schemas/ledger-record.schema.json`) landed with Phase 3. |
 > | 4 | Structured test results | **Done**: `scripts/results/{normalize,run,frameworks}.js`, see [test-results.md](./test-results.md). Verified on real `node --test` output; the other frameworks' recipes are pinned by tests but **not yet run against the live tools**. |
 > | 5 | Evals | **Deterministic scenario evals done** (3 golden tickets × 5 trackers + failure drills, 145 checks). The **model-in-the-loop eval is deferred** (it costs money and needs a nightly job). |
 >
@@ -80,8 +82,8 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 > Design and what changed while building it: [phase-2-design.md](./phase-2-design.md). Built: the orchestrator agent and
 > `/run-and-triage`, the triage rubric, the classifier (code, not prose), fingerprints, tracker dedupe, flake reporting,
 > and the four seeded scenarios; **self-heal** (decided for v2.0: one narrow fix, off by default, validated, reverted on failure, never
-> pushes — see the design doc); `undetermined` made strict; re-runs and threshold configurable in `qa-config.json`. **Not built:** flake
-> tagging/quarantine (report-only by decision), cross-run flake rate and tracker-search-lag protection (Phase 3's ledger). **Not verified:** classification quality on real
+> pushes — see the design doc); `undetermined` made strict; re-runs and threshold configurable in `qa-config.json`. **Built later, in Phase 3:** cross-run flake rate and tracker-search-lag protection (the ledger). **Not built:** flake
+> tagging/quarantine (report-only by decision). **Not verified:** classification quality on real
 > Playwright/Cypress/Jest failures (so only TAP, which the seeded scenarios use, may let a product-bug or test-bug verdict act;
 > every other format is held at `propose`, and so is self-heal for it), tracker search by body marker on real services (`smoke.js` now
 > checks it), the agent's prose under a live model.
@@ -106,6 +108,15 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 - **Exit criteria:** re-running the same ticket twice creates zero duplicates (mock-verified); killing a run mid-batch and resuming completes without duplicates; summary renders for pass/fail/error.
 
 ## Phase 4 — Autonomy tiers and triggers *(medium)*
+
+> **Status — not started.** Needs `docs/phase-4-design.md` merged before its code (see Delivery). Things earlier phases handed to it, so the design does not rediscover them:
+>
+> - **Turn and cost caps are the launcher's to enforce.** Phase 3 only records and exposes them (`ledger budget-check`, `ledger budget-record`). `claude -p --max-turns` exists in the CLI binary (2.1.294) but is **not listed in `claude --help`**: verify it, and treat the documented `--max-budget-usd` as the hard cap.
+> - **Locks protect one machine.** Two CI runners do not share `.qa-ledger/`, so the workflow's `concurrency:` groups are what stop two jobs overlapping.
+> - **`report.js`:** Slack posts only with `--slack` (a webhook in the environment is not enough); the step summary is used only inside GitHub Actions; the ticket-comment file is an input file that nothing posts, so the tier for posting it is Phase 4's; and no allow rule exists for it.
+> - **`--ticket` is opt-in:** the orchestrator's per-ticket cooldown and ticket lock apply only when a ticket id is passed.
+> - **Hash-pinned prose:** `/run-and-triage`, `/file-bug`, the orchestrator agent and the triage rubric are pinned; a change to any needs a human read.
+> - **Unverified:** nothing has run against a real tracker, a non-TAP runner or a live model, so the acceptance scenario needs at least a smoke pass against a sandbox tracker before any `auto` tier is turned on.
 
 - **`autonomy` block** in `qa-config.json` (schema v2, `schemaVersion: 2`; v1 configs remain valid and map to all-`propose`):
   ```json
@@ -160,14 +171,16 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 
 ## Decisions needed
 
-1. **Headless Jira:** REST + API token adapter (recommended) vs. requiring an MCP-capable runner. Needs a service account / token owner.
-2. **Ledger format:** JSONL files (zero deps, diffable, recommended to start) vs. SQLite (queries, trend data; adds a dependency). Committed to the repo, gitignored, or stored as a CI artifact?
-3. **Trigger hosting:** GitHub Actions only (recommended — already used for CI) vs. a small always-on service for ticket webhooks.
-4. **Initial tier defaults for the pilot project:** recommended `draftTests=auto`, `postResults=auto`, everything else `propose`, loosen after N clean runs.
-5. **Self-heal in v2.0 or deferred to v2.1?** It is the highest-risk autonomous action; deferring it still satisfies "fully agentic" for run/triage/report/file.
-6. **Which pilot project/tracker/staging** do we run the first real autonomous cycle against?
+1. **Headless Jira:** REST + API token adapter (recommended) vs. requiring an MCP-capable runner. Needs a service account / token owner. **Open:** Jira is descoped in Phase 1 (MCP, interactive only) until this is decided.
+2. **Ledger format:** JSONL files (zero deps, diffable, recommended to start) vs. SQLite (queries, trend data; adds a dependency). Committed to the repo, gitignored, or stored as a CI artifact? **Decided (Phase 3):** JSONL, gitignored (`.qa-ledger/`); see [phase-3-design.md](./phase-3-design.md).
+3. **Trigger hosting:** GitHub Actions only (recommended — already used for CI) vs. a small always-on service for ticket webhooks. **Open:** gates Phase 4.
+4. **Initial tier defaults for the pilot project:** recommended `draftTests=auto`, `postResults=auto`, everything else `propose`, loosen after N clean runs. **Open:** gates Phase 4.
+5. **Self-heal in v2.0 or deferred to v2.1?** It is the highest-risk autonomous action; deferring it still satisfies "fully agentic" for run/triage/report/file. **Decided:** in v2.0, off by default (built in Phase 2).
+6. **Which pilot project/tracker/staging** do we run the first real autonomous cycle against? **Open:** gates Phase 4 and its verification pass.
 
 ## Recommended first cut
+
+*Historical: Phases 0 to 3 followed this order.*
 
 Phase 0 as a single PR (it fixes a live regression and is prerequisite safety), then Phase 1 steps 1–3 (adapters, mocks, schemas) in parallel with step 4–5 (results normalization, evals).
 Roughly: Phase 0 small, Phase 1 large (the bulk of v2's risk reduction), Phases 2–4 medium each, Phase 5 optional.
