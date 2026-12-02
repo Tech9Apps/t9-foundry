@@ -10,7 +10,7 @@
 // Arguments are an array and the runner is spawned without a shell, so paths and spec names are never
 // interpreted by one.
 
-const SUPPORTED = ['playwright', 'cypress', 'pytest', 'rspec', 'jest', 'webdriverio', 'node'];
+const SUPPORTED = ['playwright', 'cypress', 'pytest', 'rspec', 'jest', 'vitest', 'webdriverio', 'node'];
 
 const path = require('path');
 
@@ -53,6 +53,18 @@ function plan({ framework, outDir, testDir, configPath, specs = [], headed = fal
       };
     case 'jest':
       return { command: 'npx', args: ['jest', ...targets, '--verbose', '--json', `--outputFile=${file('results.json')}`], env: {}, results: file('results.json'), format: 'jest-json', notes };
+    case 'vitest':
+      // `run` is Vitest's one-shot mode (plain `vitest` stays in watch mode). Its JSON reporter writes the Jest shape, which normalize.js reads as jest-json. With
+      // more than one reporter the file is named per reporter: `--outputFile.json=` (a bare `--outputFile=` is for a single reporter). Checked against a real
+      // Vitest 2.1.9 (Closet pilot, 2026-12-02): the console keeps its default reporter and the JSON report is written.
+      return {
+        command: 'npx',
+        args: ['vitest', 'run', ...targets, ...(configPath ? ['--config', configPath] : []), '--reporter=default', '--reporter=json', `--outputFile.json=${file('results.json')}`],
+        env: {},
+        results: file('results.json'),
+        format: 'jest-json',
+        notes: ['targets are Vitest filters (a file path or a substring of one), so --test-dir is a filter, not a directory listing'],
+      };
     case 'webdriverio':
       return {
         command: 'npx',
