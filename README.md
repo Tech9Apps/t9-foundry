@@ -293,7 +293,8 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
     ├── ledger.md               # Run ledger: operator's guide
     ├── v2-plan.md              # The v2 plan and what has shipped
     ├── phase-2-design.md       # Failure triage and self-heal: design and what changed
-    └── phase-3-design.md       # Ledger, idempotency, reporting: design and what changed
+    ├── phase-3-design.md       # Ledger, idempotency, reporting: design and what changed
+    └── model-routing-design.md # Proposed: choosing a model per stage to spend fewer tokens
 ```
 
 ---

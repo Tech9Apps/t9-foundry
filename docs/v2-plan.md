@@ -1,6 +1,6 @@
 # tech9foundry v2 — Toward a Fully Agentic Tester
 
-**Status:** Phases 0 to 3 are built (Phase 3 is in review as PR #13); Phase 4 (autonomy) and Phase 5 are not started. This plan was written against `main` @ PR #6 with 73 bats tests; the suite is 415 at the end of Phase 3. The status note under each phase is the record of what shipped, and the original text is kept below it.
+**Status:** Phases 0 to 3 are built and merged (Phase 3 as PR #13); Phase 4 (autonomy) and Phase 5 are not started. This plan was written against `main` @ PR #6 with 73 bats tests; the suite is 415 at the end of Phase 3. The status note under each phase is the record of what shipped, and the original text is kept below it.
 
 ## Goal
 
@@ -97,7 +97,7 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 
 ## Phase 3 — State, idempotency, observability *(medium)*
 
-> **Status — built, in review** (draft PR #13, five slices: ledger core, events, idempotent writes, budgets and locks, reporting). The plan, with the decisions taken (JSONL ledger; mocks only) and the open questions, is in
+> **Status — built and merged** (PR #13, five slices: ledger core, events, idempotent writes, budgets and locks, reporting). The plan, with the decisions taken (JSONL ledger; mocks only) and the open questions, is in
 > [phase-3-design.md](./phase-3-design.md). The text below is the original outline; where the two differ the design doc wins (for
 > example `report.js` rather than `report.sh`, and turn/cost budgets are *recorded* here but *enforced* by Phase 4's launcher).
 
@@ -116,6 +116,7 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 > - **`report.js`:** Slack posts only with `--slack` (a webhook in the environment is not enough); the step summary is used only inside GitHub Actions; the ticket-comment file is an input file that nothing posts, so the tier for posting it is Phase 4's; and no allow rule exists for it.
 > - **`--ticket` is opt-in:** the orchestrator's per-ticket cooldown and ticket lock apply only when a ticket id is passed.
 > - **Hash-pinned prose:** `/run-and-triage`, `/file-bug`, the orchestrator agent and the triage rubric are pinned; a change to any needs a human read.
+> - **Model routing:** proposed in [model-routing-design.md](./model-routing-design.md); the launcher would call the router for each stage that needs a model, and a green or report-only run starts none.
 > - **Unverified:** nothing has run against a real tracker, a non-TAP runner or a live model, so the acceptance scenario needs at least a smoke pass against a sandbox tracker before any `auto` tier is turned on.
 
 - **`autonomy` block** in `qa-config.json` (schema v2, `schemaVersion: 2`; v1 configs remain valid and map to all-`propose`):
