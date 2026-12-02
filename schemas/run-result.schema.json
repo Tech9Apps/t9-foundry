@@ -39,6 +39,20 @@
           "durationMs": { "type": "number" },
           "ticket": { "type": "string", "description": "e.g. DEMO-101, from a test name like \"DEMO-101/TC-005: …\"" },
           "caseId": { "type": "string", "pattern": "^TC-\\d+$", "description": "the manual test case this automates, from the test name" },
+          "attachments": {
+            "type": "array",
+            "minItems": 1,
+            "description": "files the failing attempt left behind, by path as the framework reported them (Playwright: the page snapshot `error-context`, the screenshot and the trace). A later run of the same suite may overwrite them: run.js copies `error-context` into its own evidence folder right after the run and points the path there.",
+            "items": {
+              "type": "object",
+              "required": ["kind", "path"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "enum": ["error-context", "screenshot", "trace"] },
+                "path": { "type": "string" }
+              }
+            }
+          },
           "error": {
             "type": "object",
             "required": ["message"],

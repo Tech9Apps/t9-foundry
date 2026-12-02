@@ -119,6 +119,35 @@ describe('orchestrate: the loop', () => {
     assert.equal(fs.existsSync(path.join(r.out, 'triage.json')), false);
   });
 
+  describe('page snapshots: from the file run.js kept, through triage.json, into plan.json only when attachSnapshot is on', () => {
+    const fixture = path.join(__dirname, '..', 'fixtures', 'results', 'real', 'playwright-1.65.2-closet.error-context.md');
+    const details = "Error: expect(locator).toBeVisible() failed\n\nLocator: locator('.sheet').getByText('Last worn today')\nExpected: visible\nError: element(s) not found\n\nCall log:\n  - waiting for locator('.sheet').getByText('Last worn today')";
+    // the runner's results, with the snapshot file where run.js would have copied it (a real file, read by the default reader)
+    const runsWith = () => {
+      const copy = path.join(tmp(), '0-abc.md');
+      fs.copyFileSync(fixture, copy);
+      const failed = T('wore', 'failed', { file: '/w/e2e/outfits.e2e.ts', error: E('Error: expect(locator).toBeVisible() failed', 'failure', details), attachments: [{ kind: 'error-context', path: copy }] });
+      return scripted(() => ({ doc: result(failed) }));
+    };
+
+    test('off (the default): triage.json keeps the page, plan.json does not', async () => {
+      const s = runsWith();
+      const r = await go({ framework: 'playwright' }, { runResults: s.runResults });
+      const v = r.doc.data.verdicts[0];
+      assert.equal(v.reason, 'LOCATOR_ABSENT_STATE');
+      assert.match(JSON.parse(fs.readFileSync(path.join(r.out, 'triage.json'), 'utf8')).data.verdicts[0].snapshot.excerpt, /Not worn yet/);
+      const plan = fs.readFileSync(path.join(r.out, 'plan.json'), 'utf8');
+      assert.doesNotMatch(plan, /Not worn yet/);
+      assert.match(plan, /page snapshot was captured/);
+    });
+
+    test('triage.attachSnapshot: true carries the summary and excerpt into plan.json', async () => {
+      const s = runsWith();
+      const r = await go({ framework: 'playwright', config: cfgFile({ triage: { attachSnapshot: true } }) }, { runResults: s.runResults });
+      assert.match(fs.readFileSync(path.join(r.out, 'plan.json'), 'utf8'), /the closest text on it is \\"Not worn yet\\"/);
+    });
+  });
+
   test('what the runner said (error.runnerOutput) reaches the caller when there is no main run, since orchestrate runs the runner quietly', async () => {
     const withWords = { ok: false, error: { ...noReport.error, runnerOutput: 'No test files found, exiting with code 1' } };
     const s = scripted({ main: { doc: withWords, code: 3 } });

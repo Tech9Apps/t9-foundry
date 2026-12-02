@@ -26,6 +26,7 @@ const path = require('path');
 const childProcess = require('child_process');
 const { plan, SUPPORTED } = require('./frameworks');
 const { normalizePath } = require('./normalize');
+const { keepSnapshots } = require('./lib/evidence');
 const { findConfig } = require('../tracker/lib/connect');
 const { usage, readJson, parseFlags, jsonPrinter } = require('../lib/cli');
 
@@ -203,6 +204,9 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
     } catch (err) {
       return noReport(`${framework} exited ${run.code === null ? `on ${run.signal}` : run.code} but wrote no usable report at ${p.results} (${err.message}). ${p.notes.join(' ')}`.trim(), { exitCode: run.code });
     }
+    // before anything else can run: the next run of the suite rewrites the folder these snapshots are in
+    const droppedSnapshots = keepSnapshots(data, path.join(rawDir, 'evidence'));
+    if (droppedSnapshots) warnings.push(`${droppedSnapshots} page snapshot(s) named by the report could not be kept (missing, unreadable, not markdown, or over the size cap); those failures are reported without one`);
     if (data.totals.total === 0) {
       return noReport(`${framework} exited ${run.code} and its report lists zero tests — the run executed nothing`, { exitCode: run.code });
     }

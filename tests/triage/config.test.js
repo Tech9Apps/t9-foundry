@@ -65,6 +65,13 @@ describe('triage config: validation names the key', () => {
     for (const bad of [0, -0.1, 1.01, '0.8', null]) fails({ confidenceThreshold: bad }, /"triage\.confidenceThreshold" must be a number above 0 and at most 1/);
     for (const ok of [0.01, 0.8, 1]) assert.doesNotThrow(() => validate({ confidenceThreshold: ok }, 'cfg'));
   });
+  test('attachSnapshot: off unless set, and only true or false', () => {
+    assert.equal(triageConfig({ configPath: write({}) }).attachSnapshot, false, 'page text does not leave the machine unless a project says so');
+    assert.equal(triageConfig({ configPath: write({ triage: { attachSnapshot: true } }) }).attachSnapshot, true);
+    assert.equal(DEFAULTS.attachSnapshot, false);
+    for (const bad of ['yes', 1, null, 'true']) fails({ attachSnapshot: bad }, /"triage\.attachSnapshot" must be true or false/);
+    for (const ok of [true, false]) assert.doesNotThrow(() => validate({ attachSnapshot: ok }, 'cfg'));
+  });
   test('self-heal settings are bounded', () => {
     fails({ selfHeal: { enabled: 'yes' } }, /selfHeal\.enabled" must be true or false/);
     fails({ selfHeal: { maxFiles: 0 } }, /selfHeal\.maxFiles" must be a whole number from 1 to 20/);
@@ -83,7 +90,7 @@ describe('triage config: validation names the key', () => {
     for (const ok of ['qa/heal-', 'qa/', 'qa/fix_1.x-']) assert.doesNotThrow(() => validate({ selfHeal: { branchPrefix: ok } }, 'cfg'));
   });
   test('an unknown key is an error that lists the known ones (a typo must not silently do nothing)', () => {
-    fails({ rerun: 3 }, /unknown key "triage\.rerun" \(known: reruns, confidenceThreshold, trustedFormats, selfHeal\)/);
+    fails({ rerun: 3 }, /unknown key "triage\.rerun" \(known: reruns, confidenceThreshold, trustedFormats, attachSnapshot, selfHeal\)/);
     fails({ selfHeal: { enable: true } }, /unknown key "triage\.selfHeal\.enable"/);
   });
   test('trusted formats: only known formats, each once, in a list', () => {

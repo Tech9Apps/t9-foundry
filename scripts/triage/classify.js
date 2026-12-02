@@ -17,6 +17,9 @@
 
 const path = require('path');
 const { fingerprint, identity, pathTail } = require('./fingerprint');
+const fs = require('fs');
+const { analyzeSnapshot } = require('./lib/snapshot');
+const { MAX_SNAPSHOT_BYTES } = require('../results/lib/evidence');
 const { signatureOf, evidenceText, infraSignal, infraStrong, authSignal, errorPageSignal, isLocatorError, extractTestId, testCrash, appCrash, redactSecrets, baseName } = require('./lib/text');
 const { triageConfig, FORMATS, DEFAULTS, checkTriageFlags } = require('./lib/config');
 const { usage, readJson, writeJson, parseFlags, jsonPrinter } = require('../lib/cli');
@@ -51,6 +54,7 @@ const RULE_TABLE = {
 // class its evidence leans towards (TST-3, PRD-4 are the weak, always-proposed rules for that), not this.
 const UND_REASONS = {
   LOCATOR_NO_EVIDENCE: { confidence: 0.4, means: 'a locator was not found and no DOM snapshot was supplied: capture the page, run scripts/triage/locators.js on it, and re-classify before reporting this' },
+  LOCATOR_ABSENT_STATE: { confidence: 0.4, means: 'a locator was not found, and the page snapshot the framework wrote shows a page that DID render without it. The app not doing what the test asked and the test expecting the wrong thing look the same from here, so this is not an answer: read verdict.snapshot (what was on the page) before deciding' },
   LOCATOR_PRESENT: { confidence: 0.5, means: 'the locator IS on the page, so this is not a stale selector (visibility, timing, or a real defect)' },
   LOCATOR_GONE: { confidence: 0.5, means: 'the locator is not on the page and nothing resembles it: the app removed it, or the test is wrong' },
   AUTH_OR_SESSION: { confidence: 0.4, means: 'it looks like an authentication or session problem (a 401/403, or a redirect to a login page): an expired test account and a real permission regression look the same from the test alone, so check the test credentials first' },
@@ -125,7 +129,32 @@ function blastSignatures(run) {
   return n >= 0.8 * failed.length ? new Set([top]) : new Set();
 }
 
-function evaluate({ key, attempts }, { runCount, preflight, blast, evidence, root }) {
+// -> the first attempt's snapshot analysis when every failing attempt that has a readable snapshot shows the element absent; otherwise undefined (no claim)
+function absentFromSnapshots(failing, readSnapshot) {
+  let first;
+  for (const a of failing) {
+    const att = ((a.test && a.test.attachments) || []).find((x) => x && x.kind === 'error-context');
+    if (!att) continue;
+    const markdown = readSnapshot(att.path);
+    if (typeof markdown !== 'string') continue;
+    const found = analyzeSnapshot(markdown, textOf(a));
+    if (!found) return undefined;
+    first = first || found;
+  }
+  return first;
+}
+
+// The default reader: the copy run.js made. Missing, unreadable or too large is "no snapshot", never an error.
+function readSnapshotFile(file) {
+  try {
+    if (fs.statSync(file).size > MAX_SNAPSHOT_BYTES) return undefined;
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+function evaluate({ key, attempts }, { runCount, preflight, blast, evidence, root, readSnapshot }) {
   const failing = attempts.filter((a) => a.status === 'failed');
   const passing = attempts.filter((a) => a.status === 'passed');
   const main = attempts[0].test;
@@ -159,6 +188,9 @@ function evaluate({ key, attempts }, { runCount, preflight, blast, evidence, roo
   const rawLoc = evidence && evidence.locator;
   const staleLoc = locatorFails && rawLoc && !failing.every((a) => extractTestId(textOf(a)) === rawLoc.target);
   const loc = staleLoc ? undefined : rawLoc;
+  // Evidence the framework already wrote (docs/evidence-capture-design.md): only when no DOM evidence was supplied, and only when EVERY failing attempt that has a
+  // snapshot shows the element absent from a page that rendered. One that shows it present, or says nothing, means no claim.
+  const snapshot = locatorFails && !rawLoc ? absentFromSnapshots(failing, readSnapshot) : undefined;
   if (locatorFails && loc && loc.present === false && Array.isArray(loc.candidates) && loc.candidates.length === 1) {
     const c = loc.candidates[0];
     add('TST-1', 'test-bug', 0.85, `the test looks for "${loc.target}", which is not on the page, but "${c.testid}" is (similarity ${c.similarity})`, `locator error in every failing attempt: "${short(msgOf(failing[0]))}"`);
@@ -203,7 +235,7 @@ function evaluate({ key, attempts }, { runCount, preflight, blast, evidence, roo
   if (!matches.length) {
     // STRICT: reached only when nothing above found positive evidence. Name the one reason, from the closed list.
     if (staleLoc) reason = 'EVIDENCE_FOR_OTHER_LOCATOR';
-    else if (locatorFails && !loc) reason = 'LOCATOR_NO_EVIDENCE';
+    else if (locatorFails && !loc) reason = snapshot ? 'LOCATOR_ABSENT_STATE' : 'LOCATOR_NO_EVIDENCE';
     else if (locatorFails && loc && loc.present === true) reason = 'LOCATOR_PRESENT';
     else if (locatorFails) reason = 'LOCATOR_GONE';
     else if (authy) reason = 'AUTH_OR_SESSION';
@@ -218,7 +250,7 @@ function evaluate({ key, attempts }, { runCount, preflight, blast, evidence, roo
     if (!RULE_TABLE['UND-1'].confidence.includes(spec.confidence)) throw new Error(`internal: UND_REASONS.${reason} uses a confidence that RULE_TABLE does not list`);
     matches.push({ rule: 'UND-1', class: 'undetermined', confidence: spec.confidence, evidence: [`${reason}: ${spec.means}${detail}`], reason });
   }
-  return { matches, failing, passing, key, main, reason };
+  return { matches, failing, passing, key, main, reason, snapshot };
 }
 
 const countBy = (list, key) => list.reduce((o, x) => ({ ...o, [x[key]]: (o[x[key]] || 0) + 1 }), {});
@@ -228,7 +260,7 @@ const countBy = (list, key) => list.reduce((o, x) => ({ ...o, [x[key]]: (o[x[key
 const evidenceDetails = (error) => redactSecrets(evidenceText({ message: '', details: error.details }).trim()).slice(0, 1000);
 const redactedError = (error) => (error ? { ...error, message: redactSecrets(error.message), details: redactSecrets(error.details), ...(error.expected !== undefined ? { expected: redactSecrets(error.expected) } : {}), ...(error.actual !== undefined ? { actual: redactSecrets(error.actual) } : {}) } : error);
 
-function classify({ runs, preflight = 'unknown', evidence = {}, threshold = DEFAULT_THRESHOLD, trustedFormats = DEFAULT_TRUSTED_FORMATS, root = process.cwd() }) {
+function classify({ runs, preflight = 'unknown', evidence = {}, threshold = DEFAULT_THRESHOLD, trustedFormats = DEFAULT_TRUSTED_FORMATS, root = process.cwd(), readSnapshot = readSnapshotFile }) {
   if (!runs.length) throw usage('at least one run is required');
   const format = runs[0].format || 'unknown'; // a result that does not say what it was parsed from cannot be trusted
   const trusted = trustedFormats.includes(format);
@@ -238,8 +270,8 @@ function classify({ runs, preflight = 'unknown', evidence = {}, threshold = DEFA
   for (const entry of attemptsByKey.values()) {
     const first = entry.attempts.find((a) => a.run === 0);
     if (!first || !(first.status === 'failed' || first.flaky)) continue; // triage what failed or flaked in the MAIN run
-    const ctx = { runCount: runs.length, preflight, blast, root, evidence: evidence[entry.key] || evidence[first.test.name] };
-    const { matches, failing, main } = evaluate(entry, ctx);
+    const ctx = { runCount: runs.length, preflight, blast, root, readSnapshot, evidence: evidence[entry.key] || evidence[first.test.name] };
+    const { matches, failing, main, snapshot } = evaluate(entry, ctx);
     const [win, ...rest] = matches;
     // an undetermined verdict NEVER acts, even if the threshold is set below its confidence: "unsure" is not a basis for action
     let action = win.class !== 'undetermined' && win.confidence >= threshold ? 'act' : 'propose';
@@ -258,6 +290,8 @@ function classify({ runs, preflight = 'unknown', evidence = {}, threshold = DEFA
       ...(capped ? { cap: 'unverified-format' } : {}),
       ...(win.reason ? { reason: win.reason } : {}),
       ...(win.proposal ? { proposal: win.proposal } : {}),
+      // what was on the page: kept apart from `evidence`, which travels onward, because page text can be someone's data (triage.attachSnapshot decides what leaves)
+      ...(win.reason === 'LOCATOR_ABSENT_STATE' && snapshot ? { snapshot } : {}),
       evidence: evidenceLines,
       ...(rest.length ? { alternatives: rest.map((m) => ({ class: m.class, rule: m.rule, confidence: m.confidence })) } : {}),
       attempts: entry.attempts.map((a) => ({ run: a.run, status: a.status })),

@@ -190,6 +190,10 @@
           "items": { "enum": ["junit", "tap", "playwright-json", "jest-json"] },
           "description": "Runner formats whose classification has been verified on real failure output. Only these may let a product-bug or test-bug verdict `act`; for every other format those verdicts are held at `propose` (marked cap: unverified-format). Widen it only after checking a format against real failures. An empty list means nothing may act."
         },
+        "attachSnapshot": {
+          "type": "boolean", "default": false,
+          "description": "When a test failed because an element was not on a page that did render, the framework's page snapshot (Playwright's error-context.md) is read and an excerpt kept in triage.json on this machine. This decides whether that page text is also carried into plan.json, which is what a report or a tracker comment is built from. Off by default: a page can show customer names, emails or account numbers. See docs/evidence-capture-design.md."
+        },
         "selfHeal": {
           "type": "object",
           "description": "Self-healing of stale selectors. Off unless enabled. It only ever renames a test-id inside locator expressions in test code, on a local branch, validated by re-run, and never pushes.",

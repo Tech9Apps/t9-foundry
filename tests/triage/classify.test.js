@@ -26,6 +26,15 @@ const triage = (runs, opts = {}) => ok(classify({ runs, ...opts }));
 const CASE = 'DEMO-101/TC-005: a second code is rejected';
 const ASSERT = err('a second application of the code should be rejected');
 
+
+// ── page snapshots (docs/evidence-capture-design.md): a real Playwright error-context.md from the Closet pilot, and the error that went with it ──
+const SNAP_PATH = '/w/qa-results/main/raw/evidence/0-abc.md';
+const SNAPSHOT_REAL = fs.readFileSync(path.join(FIX, 'real', 'playwright-1.65.2-closet.error-context.md'), 'utf8');
+const ABSENT_DETAILS = "Error: expect(locator).toBeVisible() failed\n\nLocator: locator('.sheet').getByText('Last worn today')\nExpected: visible\nTimeout: 7500ms\nError: element(s) not found\n\nCall log:\n  - waiting for locator('.sheet').getByText('Last worn today')";
+const absentError = err('Error: expect(locator).toBeVisible() failed', 'failure', ABSENT_DETAILS);
+const withSnap = { attachments: [{ kind: 'error-context', path: SNAP_PATH }] };
+const readOnly = (text) => (p) => (p === SNAP_PATH ? text : undefined);
+
 describe('product-bug (PRD-1/2/3)', () => {
   test('PRD-1: failed in every attempt with the same assertion, traceable to a manual case → product-bug 0.85, act', () => {
     const v = only(triage([run(fail(CASE, ASSERT, { ticket: 'DEMO-101', caseId: 'TC-005' })), run(fail(CASE, ASSERT, { ticket: 'DEMO-101', caseId: 'TC-005' })), run(fail(CASE, ASSERT, { ticket: 'DEMO-101', caseId: 'TC-005' }))]));
@@ -260,6 +269,7 @@ describe('undetermined is STRICT: a last resort with a closed list of reasons', 
       LOCATOR_PRESENT: () => twice('ui', stale),
       LOCATOR_GONE: () => twice('ui', stale),
       EVIDENCE_FOR_OTHER_LOCATOR: () => twice('ui', stale),
+      LOCATOR_ABSENT_STATE: () => twice('ui', absentError, { attachments: [{ kind: 'error-context', path: SNAP_PATH }] }),
       AUTH_OR_SESSION: () => twice('dashboard', err('expect(page).toHaveURL(expected)', 'failure', 'Expected pattern: /dashboard/\nReceived string:  "http://localhost:3000/login"')),
       ERROR_PAGE: () => twice('home', err('expect(locator).toHaveText(expected)', 'failure', 'Locator: locator(\'h1\')\nExpected: "Welcome back"\nReceived: "404 Not Found"')),
       CONSISTENT_TIMEOUT: () => twice('slow', err('Timeout 30000ms exceeded.', 'timeout')),
@@ -274,7 +284,7 @@ describe('undetermined is STRICT: a last resort with a closed list of reasons', 
       const runs = build();
       const probe = classify({ runs });
       const evidence = evidenceFor[reason] ? { [probe.verdicts[0].key]: { locator: { target: 'coupon-apply-btn', candidates: [], ...evidenceFor[reason] } } } : {};
-      const v = only(triage(runs, { evidence }));
+      const v = only(triage(runs, { evidence, readSnapshot: reason === 'LOCATOR_ABSENT_STATE' ? () => SNAPSHOT_REAL : undefined }));
       assert.equal(v.class, 'undetermined', reason);
       assert.equal(v.reason, reason);
       assert.equal(v.confidence, UND_REASONS[reason].confidence, reason);
@@ -456,5 +466,69 @@ describe('classify CLI', () => {
     for (const argv of [[], ['--bogus'], ['--rerun', 'x'], ['--run'], ['--run', 'x', '--preflight', 'maybe'], ['--run', 'x', '--threshold', '2'], ['--run', 'x', '--threshold', '0']]) {
       assert.equal(cli(argv).code, 2, argv.join(' '));
     }
+  });
+});
+
+describe('page snapshot evidence (LOCATOR_ABSENT_STATE)', () => {
+  const two = (extra = withSnap) => [run(fail('wore', absentError, extra)), run(fail('wore', absentError, extra))];
+
+  test('a missing element on a page that rendered, with its snapshot: still undetermined, but the reason says what the page showed', () => {
+    const v = only(triage(two(), { readSnapshot: readOnly(SNAPSHOT_REAL) }));
+    assert.deepEqual([v.class, v.rule, v.confidence, v.action, v.reason], ['undetermined', 'UND-1', 0.4, 'propose', 'LOCATOR_ABSENT_STATE']);
+    assert.equal(v.snapshot.target, 'Last worn today');
+    assert.equal(v.snapshot.nearest.text, 'Not worn yet');
+    assert.match(v.snapshot.excerpt, /paragraph: Not worn yet/);
+  });
+
+  test('the page text lives in verdict.snapshot only: the evidence lines, which travel onward, carry none of it', () => {
+    const v = only(triage(two(), { readSnapshot: readOnly(SNAPSHOT_REAL) }));
+    assert.doesNotMatch(v.evidence.join('\n'), /Not worn yet|paragraph:|Blue Jeans/);
+    assert.match(v.evidence[0], /^LOCATOR_ABSENT_STATE: /);
+  });
+
+  test('it never promotes: no product-bug alternative appears, and it does not act even with the threshold at the floor', () => {
+    const v = only(triage(two(), { readSnapshot: readOnly(SNAPSHOT_REAL), threshold: 0.01 }));
+    assert.equal(v.action, 'propose');
+    assert.ok(!(v.alternatives || []).length);
+  });
+
+  test('no snapshot file to read, or an unreadable one: LOCATOR_NO_EVIDENCE, exactly as before', () => {
+    assert.equal(only(triage(two(), { readSnapshot: () => undefined })).reason, 'LOCATOR_NO_EVIDENCE');
+    assert.equal(only(triage(two({}), { readSnapshot: readOnly(SNAPSHOT_REAL) })).reason, 'LOCATOR_NO_EVIDENCE', 'the result names no snapshot');
+  });
+
+  test('the text IS on the page: no claim of absence, so LOCATOR_NO_EVIDENCE stays', () => {
+    const present = SNAPSHOT_REAL.replace('paragraph: Not worn yet', 'paragraph: Last worn today');
+    const v = only(triage(two(), { readSnapshot: readOnly(present) }));
+    assert.equal(v.reason, 'LOCATOR_NO_EVIDENCE');
+    assert.equal(v.snapshot, undefined);
+  });
+
+  test('the attempts must agree: one that shows the text on the page is not "absent every time"', () => {
+    const present = SNAPSHOT_REAL.replace('paragraph: Not worn yet', 'paragraph: Last worn today');
+    const second = { attachments: [{ kind: 'error-context', path: '/w/second.md' }] };
+    const read = (p) => (p === SNAP_PATH ? SNAPSHOT_REAL : p === '/w/second.md' ? present : undefined);
+    const v = only(triage([run(fail('wore', absentError, withSnap)), run(fail('wore', absentError, second))], { readSnapshot: read }));
+    assert.equal(v.reason, 'LOCATOR_NO_EVIDENCE');
+  });
+
+  test('a test-id locator is not read from the snapshot: locators.js and the DOM-evidence rules own it', () => {
+    const byId = err('Error: expect(locator).toBeVisible() failed', 'failure', "Locator: getByTestId('add-to-cart')\nError: element(s) not found\n  - waiting for getByTestId('add-to-cart')");
+    const v = only(triage([run(fail('ui', byId, withSnap)), run(fail('ui', byId, withSnap))], { readSnapshot: readOnly(SNAPSHOT_REAL) }));
+    assert.equal(v.reason, 'LOCATOR_NO_EVIDENCE');
+  });
+
+  test('DOM evidence supplied for the locator still decides first: the snapshot does not override a rule', () => {
+    const byId = err('Error: expect(locator).toBeVisible() failed', 'failure', "Locator: getByTestId('add-to-cart')\nError: element(s) not found\n  - waiting for getByTestId('add-to-cart')");
+    const runs = [run(fail('ui', byId, withSnap)), run(fail('ui', byId, withSnap))];
+    const key = classify({ runs }).verdicts[0].key;
+    const v = only(triage(runs, { readSnapshot: readOnly(SNAPSHOT_REAL), evidence: { [key]: { locator: { target: 'add-to-cart', present: false, candidates: [{ testid: 'add-to-basket', similarity: 0.67 }] } } } }));
+    assert.equal(v.rule, 'TST-1');
+    assert.equal(v.snapshot, undefined);
+  });
+
+  test('a verdict that is not undetermined carries no snapshot field', () => {
+    const v = only(triage([run(fail('checkout total is wrong', ASSERT)), run(fail('checkout total is wrong', ASSERT))]));
+    assert.equal(v.snapshot, undefined);
   });
 });

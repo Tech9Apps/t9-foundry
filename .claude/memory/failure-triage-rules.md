@@ -90,6 +90,7 @@ evidence**, and it must name exactly one of these reasons (the verdict's `reason
 | Reason | Confidence | What it means, and what would settle it |
 |---|---|---|
 | `LOCATOR_NO_EVIDENCE` | 0.40 | a locator was not found and no DOM snapshot was supplied. **Not an answer yet:** capture the page, run `locators.js`, and re-classify |
+| `LOCATOR_ABSENT_STATE` | 0.40 | a locator was not found, and the page snapshot the framework wrote (Playwright's `error-context.md`) shows a page that DID render without it. The app not doing what the test asked and the test expecting the wrong text look the same from here, so this is **not an answer**: read `verdict.snapshot` (the closest text on the page, and an excerpt) and report it as a proposal. The evidence is already gathered; do not capture the page again |
 | `LOCATOR_PRESENT` | 0.50 | the locator IS on the page, so it is not a stale selector (visibility, timing, or a real defect) |
 | `LOCATOR_GONE` | 0.50 | the locator is not on the page and nothing resembles it: the app removed it, or the test is wrong |
 | `AUTH_OR_SESSION` | 0.40 | it looks like an authentication or session problem (a 401/403, or a redirect to a login page): an expired test account and a real permission regression look the same from the test alone. Check the test credentials first |
@@ -103,7 +104,7 @@ evidence**, and it must name exactly one of these reasons (the verdict's `reason
 
 - An `undetermined` verdict **never acts**, whatever the threshold.
 - If a reason says more evidence is obtainable (`LOCATOR_NO_EVIDENCE`, `NOT_RERUN`), **obtain it and re-classify before you
-  report**. Report `undetermined` only for what is still undetermined afterwards.
+  report**. `LOCATOR_ABSENT_STATE` is the one locator reason that already has its evidence: do not re-capture, and do not re-label it from the snapshot. Report `undetermined` only for what is still undetermined afterwards.
 - If most of a run's failures are undetermined, the report carries a warning saying so. Lead with it: it means the evidence or the
   rules are missing for this suite, and these are **not findings**.
 

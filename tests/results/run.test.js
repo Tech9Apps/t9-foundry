@@ -117,6 +117,59 @@ test('--quiet: a leftover process holding the output pipe open does not make the
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+// ── page snapshots: Playwright rewrites test-results/ on every run, so the snapshot of a failure is copied the moment the run ends ──
+// A one-test Playwright report whose single failure left an error-context.md at `snapshotPath` (a path the report names, as the real one does).
+function reportWithSnapshot(dir, snapshotPath, extra = []) {
+  const file = path.join(dir, 'report.json');
+  const att = [{ name: 'error-context', contentType: 'text/markdown', path: snapshotPath }, ...extra];
+  fs.writeFileSync(file, JSON.stringify({ config: {}, stats: { duration: 5 }, suites: [{ title: 'a.spec.ts', specs: [{ title: 'TC-001 saves', file: 'a.spec.ts', line: 3, tests: [{ status: 'unexpected', projectName: 'chromium', results: [{ status: 'failed', duration: 5, error: { message: 'Error: element(s) not found' }, attachments: att }] }] }], suites: [] }] }));
+  return file;
+}
+
+test('the page snapshot of a failure is copied into this run\'s own folder, and the result points at the copy', async () => {
+  const dir = tmp();
+  const original = path.join(dir, 'test-results', 'error-context.md');
+  fs.mkdirSync(path.dirname(original), { recursive: true });
+  fs.writeFileSync(original, '# Error details\n\n```yaml\n- main:\n  - button "Save"\n```\n');
+  const r = await run(base(dir), { code: 1, report: reportWithSnapshot(dir, original) });
+  const att = r.json.data.tests[0].attachments.find((a) => a.kind === 'error-context');
+  assert.ok(att.path.startsWith(path.join(dir, 'qa', 'raw', 'evidence') + path.sep), `points at ${att.path}`);
+  fs.rmSync(original); // the next run of the suite clears test-results/
+  assert.match(read(att.path), /button "Save"/, 'the copy outlives the original');
+  assert.deepEqual(JSON.parse(read(path.join(dir, 'qa', 'result.json'))).data.tests[0].attachments, r.json.data.tests[0].attachments);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a snapshot the report names but that is not there is dropped, with one warning, and the failure is still reported', async () => {
+  const dir = tmp();
+  const shot = { name: 'screenshot', contentType: 'image/png', path: path.join(dir, 'nope.png') };
+  const r = await run(base(dir), { code: 1, report: reportWithSnapshot(dir, path.join(dir, 'gone', 'error-context.md'), [shot]) });
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.json.data.tests[0].attachments, [{ kind: 'screenshot', path: shot.path }], 'only what is readable is kept as a snapshot; other paths are as reported');
+  assert.equal(r.json.warnings.filter((w) => /page snapshot/.test(w)).length, 1);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a snapshot over the size cap is not copied: a page dump is not allowed to fill the disk', async () => {
+  const dir = tmp();
+  const big = path.join(dir, 'big.md');
+  fs.writeFileSync(big, 'x'.repeat(600 * 1024));
+  const r = await run(base(dir), { code: 1, report: reportWithSnapshot(dir, big) });
+  assert.equal((r.json.data.tests[0].attachments || []).some((a) => a.kind === 'error-context'), false);
+  assert.ok(r.json.warnings.some((w) => /page snapshot/.test(w)));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('only a markdown file is copied: a report that names some other file does not get it into the output', async () => {
+  const dir = tmp();
+  const other = path.join(dir, 'passwd.txt');
+  fs.writeFileSync(other, 'root:x:0:0');
+  const r = await run(base(dir), { code: 1, report: reportWithSnapshot(dir, other) });
+  assert.equal((r.json.data.tests[0].attachments || []).some((a) => a.kind === 'error-context'), false);
+  assert.equal(fs.existsSync(path.join(dir, 'qa', 'raw', 'evidence')), false, 'nothing was written');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('without --quiet nothing is captured: the output already went to stderr', async () => {
   const dir = tmp();
   const r = await run(base(dir), { code: 1, output: { stderr: 'boom' } });
