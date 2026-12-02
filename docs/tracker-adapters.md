@@ -167,7 +167,7 @@ regression: the vocabulary is per tracker and only as good as the words above. T
 
 | Tracker | Adapter | Verified against a mock | Verified against the real service |
 |---|:---:|:---:|:---:|
-| GitHub Issues | yes | yes | **partly**: smoke test run 2026-12-02 against a real repo, 10 of 11 checks passed; the 11th (test-case retry) found a real bug, fixed and mock-verified but not re-run live (see below) |
+| GitHub Issues | yes | yes | **partly**: smoke test run twice on 2026-12-02 against a real repo; 10 of 11 checks passed both times. The failing one (test-case retry) showed that GitHub's list lags ~8 s, so marker dedupe is a safety net for a later retry, not a guard for an immediate one (see below). `smoke.js` now waits for the lag and reports it; not yet re-run live with that change |
 | ClickUp | yes | yes | **not yet** |
 | Azure DevOps | yes | yes | **not yet** |
 | GitLab | yes | yes | **not yet** |
@@ -181,11 +181,25 @@ the Basic process has none), token scopes and permissions, real rate-limit and p
 the real search index and error bodies match the mock. When a real run disagrees with a mock, fix the adapter **and**
 the mock so the contract suite catches it next time.
 
-**What the first real GitHub run found (2026-12-02, pilot repo).** Retrying `create-test` with the same key seconds after the first attempt created a
-second test case. The adapter's idempotency lookup listed issues filtered by label (`labels=test-case,<parent>`), and the filtered list had not yet
-caught up with an issue that was created together with a brand-new label, while the unfiltered list already had it. The mock modelled search lag but
-not this. Fix: a miss in the label-scoped scan is now double-checked against the 200 newest issues, unfiltered; the mock gained a `labelLag` switch so the
-contract is held by tests. Not yet confirmed by a second live run.
+**What the first real GitHub runs found (2026-12-02, pilot repo).** Retrying `create-test` with the same key about a second after the first attempt created
+a second test case, twice. The adapter's comment said GitHub's issue list is read-after-write consistent, and the mock agreed; both were wrong. A probe
+(one issue, polled every 250 ms) measured it: a direct fetch of the new issue worked at once, but it took about **8 s** to appear in the list, filtered by
+label or not (search: about 4-6 s). One sample on one repo, so take it as the order of magnitude. A first guess (the label filter lags, so also scan the
+unfiltered list) was tried and disproved by the second live run.
+
+What follows from it:
+
+- The marker lookup (`findByKey`) is a safety net for a **later** retry (a crash, then a resume more than ~10 s on). It cannot dedupe a retry made within
+  seconds of the create, on GitHub or on any tracker whose listing lags.
+- The run ledger (`scripts/tracker/lib/once.js`) is what covers that window: it skips a key it knows is done without asking the tracker. A test holds
+  both facts (`tests/tracker/github.test.js`, "the list lags too").
+- A retry within seconds from a **different process or machine** (no shared ledger) is still exposed. A direct fetch is consistent, but a lost response
+  leaves no id to fetch.
+- `smoke.js` calls the adapter without the ledger, so it now waits until the new item is visible to the key lookup (two checks, "a new bug / test case is
+  visible to the key lookup"), reports the measured wait as a **warning**, and only then runs the retry checks. A listing that never catches up in the
+  wait still fails the retry check, so a duplicate is never silent.
+- The mock gained `listLag` (new issues missing from every list call until `settle()`), so this stays held by tests. The other mocks still assume an
+  immediately consistent listing; the same probe has not been run on ClickUp, Azure DevOps, GitLab or Bitbucket.
 
 Known limits that follow from that, found in review and left as they are:
 

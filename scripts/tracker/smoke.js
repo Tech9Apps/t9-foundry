@@ -13,7 +13,7 @@
 // is left behind, labelled "qa-harness-smoke" (GitHub, GitLab, ClickUp) or titled "[qa-harness smoke <id>]".
 //
 // Checks: connect · create a bug · fetch it back · search finds it · search finds a marker that is ONLY in the body ·
-// create + link a test case ·
+// create + link a test case · a new bug / test case becomes visible to the key lookup (a lagging listing is a warning with the measured wait) ·
 // retrying the bug and the test case with the same key returns the originals · comment, and the same
 // comment again · an unknown id is NOT_FOUND · a bad token is rejected.
 // Each is pass / warn / fail. Warnings are real-world behavior worth knowing about (e.g. search that lags
@@ -166,11 +166,33 @@ async function main({
       return `#${tc.id}, link method: ${link.method}`;
     }, { skip: !hasBug && 'no bug was created' }) === 'pass';
 
+    // A tracker's listing can lag writes just as search does (GitHub's took ~8 s in the first real run, 2026-12-02, and a retry made sooner made a duplicate).
+    // Idempotency by marker only holds once the new item is visible to the key lookup, so wait for that, report how long it took, and only then retry.
+    async function pollKey(op, input, key) {
+      const budget = opts.searchWaitMs === undefined ? 20000 : opts.searchWaitMs;
+      let waited = 0;
+      for (let attempt = 1; ; attempt += 1) {
+        if (await adapter.findByKey(key, { op, input })) return { found: true, attempt, waited };
+        if (waited >= budget) return { found: false, attempt, waited };
+        await sleep(1000);
+        waited += 1000;
+      }
+    }
+    const keyVisible = (what, op, input, key) => async () => {
+      const r = await pollKey(op, input, key);
+      if (r.found && r.attempt === 1) return 'visible to the key lookup at once';
+      if (r.found) return { status: 'warn', detail: `the ${what} reached the key lookup only after ~${r.waited}ms: a retry made sooner is NOT deduplicated by its marker (the run ledger covers that window)` };
+      return { status: 'warn', detail: `the ${what} was not in the key lookup after ~${r.waited}ms: marker dedupe cannot be relied on here, and the retry check below will say whether it held` };
+    };
+    await step('a new bug is visible to the key lookup (idempotency by marker)', keyVisible('bug', 'create-bug', { title }, bugKey), { skip: !hasBug && 'no bug was created' });
+
     await step('retrying the bug with the same key returns the original', async () => {
       const again = await run(adapter, 'create-bug', { title, body: 'retry', priority: 'Low', labels: [LABEL], idempotencyKey: bugKey });
       if (!again.deduplicated || String(again.id) !== String(bug.id)) throw new TrackerError('UPSTREAM_ERROR', `a retry made a second bug (#${again.id}, deduplicated: ${again.deduplicated}) — idempotency does not hold on this tracker`);
       return `same #${again.id}, deduplicated`;
     }, { skip: !hasBug && 'no bug was created' });
+
+    await step('a new test case is visible to the key lookup (idempotency by marker)', keyVisible('test case', 'create-test', { parentId: String(bug && bug.id), tcId: 'TC-001', title: `smoke ${runId}: scratch test case` }, tcKey), { skip: !hasTc && 'no test case was created' });
 
     await step('retrying the test case with the same key returns the original', async () => {
       const again = await run(adapter, 'create-test', { parentId: String(bug.id), tcId: 'TC-001', title: `smoke ${runId}: scratch test case`, idempotencyKey: tcKey, steps: [{ action: 'x', expected: 'y' }] });

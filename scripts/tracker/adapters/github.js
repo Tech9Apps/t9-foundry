@@ -67,33 +67,28 @@ function create({ settings = {}, env = process.env, fetch, baseUrl, timeoutMs, r
     return { items: (json.items || []).slice(0, limit).map(summarize) };
   }
 
-  // Idempotency lookup deliberately uses the LIST endpoint, not search. GitHub's search index is
-  // eventually consistent: an issue created a moment ago can be missing from search results for
-  // seconds, so a retry right after a lost response would miss it and create a duplicate. Listing
-  // is read-after-write consistent. It is scoped by label (a test case carries the test label and
-  // its parent id; a bug carries `bug`) so it stays cheap and finds items however old they are.
+  // Idempotency lookup uses the LIST endpoint rather than search. It is scoped by label (a test case
+  // carries the test label and its parent id; a bug carries `bug`) so it stays cheap and finds items
+  // however old they are.
   //
-  // The label filter is not read-after-write consistent either. Seen on the real API (Closet pilot, 2026-12-02): a test case's retry, made seconds after
-  // the first attempt created it together with a brand-new label (the parent's number), missed it in the label-filtered list and created a duplicate. The
-  // UNFILTERED list had it. So a miss in the scoped scan is not believed until the newest issues have been read unfiltered: a retry is, by nature, of
-  // something created recently, so a short unfiltered scan covers exactly the case the filter can get wrong, and the scoped scan stays for old items.
-  const RECENT_PAGES = 2; // the 200 newest issues and pull requests
+  // MEASURED, not assumed (Closet pilot, 2026-12-02): neither the list nor search is read-after-write
+  // consistent. A new issue was visible to a direct fetch at once, but took about 8 s to appear in the
+  // filtered AND the unfiltered list (search: about 4-6 s). So this lookup can only be trusted for an
+  // item created more than ~10 s ago: it is the safety net for a crash and a later resume. A retry made
+  // within seconds of the first attempt is covered by the run ledger (lib/once.js), which skips a key it
+  // knows is done without asking GitHub. An earlier version of this comment called the list consistent;
+  // the first live smoke run found a duplicate test case because of that belief.
   async function findByKey(key, { op, input } = {}) {
     const labels = op === 'create-test' ? [testLabel, String(input.parentId)] : op === 'create-bug' ? ['bug'] : [];
-    const listPage = (withLabels) => async (page) => {
-      const query = `state=all&sort=created&direction=desc&per_page=100&page=${page}${withLabels && labels.length ? `&labels=${encodeURIComponent(labels.join(','))}` : ''}`;
+    const listPage = async (page) => {
+      const query = `state=all&sort=created&direction=desc&per_page=100&page=${page}${labels.length ? `&labels=${encodeURIComponent(labels.join(','))}` : ''}`;
       return (await call('GET', `/repos/${repo}/issues?${query}`, undefined, 'look up idempotency key')).json;
     };
-    const scan = async (pages, opts) => {
-      for await (const batch of eachPage(pages, opts)) {
-        const hit = batch.find((i) => !i.pull_request && hasMarker(i.body, key));
-        if (hit) return { id: String(hit.number), url: hit.html_url };
-      }
-      return null;
-    };
-    const scoped = await scan(listPage(true));
-    if (scoped || !labels.length) return scoped;
-    return scan(listPage(false), { max: RECENT_PAGES });
+    for await (const batch of eachPage(listPage)) {
+      const hit = batch.find((i) => !i.pull_request && hasMarker(i.body, key));
+      if (hit) return { id: String(hit.number), url: hit.html_url };
+    }
+    return null;
   }
 
   async function createTest({ parentId, tcId, title, description = '', priority, steps = [], idempotencyKey }) {

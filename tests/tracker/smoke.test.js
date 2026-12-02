@@ -30,7 +30,7 @@ for (const type of Object.keys(MOCKS)) {
       const r = await smoke(type);
       assert.equal(r.code, 0, r.err);
       assert.equal(r.json.ok, true);
-      assert.deepEqual(r.json.summary, { pass: 11, warn: 0, fail: 0, skipped: 0 });
+      assert.deepEqual(r.json.summary, { pass: 13, warn: 0, fail: 0, skipped: 0 });
       assert.deepEqual(r.json.leftovers.map((l) => l.kind), ['bug', 'test-case']);
       assert.equal(r.mock.createdItems().length, 2, 'two items exist in the tracker — the retries made no third');
       assert.match(r.json.cleanup, /close or delete/);
@@ -122,6 +122,32 @@ describe('smoke: failure reporting', () => {
     const r = await smoke('github', { mock: catchUp, args: ['--yes', '--search-wait-ms', '10000'], sleep: async () => catchUp.settle() });
     assert.equal(check(r, 'search finds it').status, 'pass');
     assert.match(check(r, 'search finds it').detail, /found after 2 attempt/);
+  });
+
+  test('a lagging LIST (measured on real GitHub: ~8 s) is a WARNING that names the lag, and the retries then hold once the list has caught up', async () => {
+    const mock = MOCKS.github();
+    mock.state.listLag = true;
+    const r = await smoke('github', { mock, args: ['--yes', '--search-wait-ms', '10000'], sleep: async () => mock.settle() });
+    assert.equal(r.code, 0, r.err);
+    const bugLookup = check(r, 'a new bug is visible to the key lookup');
+    const tcLookup = check(r, 'a new test case is visible to the key lookup');
+    assert.equal(bugLookup.status, 'warn');
+    assert.match(bugLookup.detail, /only after ~\d+ms.*NOT deduplicated.*run ledger/);
+    assert.ok(['pass', 'warn'].includes(tcLookup.status), `the test case is reported too (pass or warn, depending on whether the list had caught up by then), got ${tcLookup.status}`);
+    assert.equal(check(r, 'retrying the bug').status, 'pass');
+    assert.equal(check(r, 'retrying the test case').status, 'pass');
+    assert.equal(mock.createdItems().length, 2, 'no duplicates');
+  });
+
+  test('a list that never catches up is caught: the key lookup warns and the retry check FAILS (no silent duplicates)', async () => {
+    const mock = MOCKS.github();
+    mock.state.listLag = true;
+    const r = await smoke('github', { mock, args: ['--yes', '--search-wait-ms', '0'] });
+    assert.equal(r.code, 1);
+    assert.equal(check(r, 'a new bug is visible to the key lookup').status, 'warn');
+    assert.match(check(r, 'a new bug is visible to the key lookup').detail, /not in the key lookup/);
+    assert.equal(check(r, 'retrying the bug').status, 'fail');
+    assert.equal(check(r, 'retrying the test case').status, 'fail');
   });
 
   test('a body-only marker that search cannot find is a WARNING that names both explanations (lag, or search ignores bodies)', async () => {
