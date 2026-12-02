@@ -5,6 +5,11 @@ const assert = require('node:assert/strict');
 const { createGithubMock } = require('../mocks/tracker-mock/github');
 const { createAdapter, run } = require('../../scripts/tracker/adapters');
 const { runContractSuite } = require('./contract-suite');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { runOnce } = require('../../scripts/tracker/lib/once');
+const { openLedger } = require('../../scripts/ledger/lib/ledger');
 
 runContractSuite('github', () => createGithubMock());
 
@@ -73,7 +78,46 @@ describe('github: specifics', () => {
     }
   });
 
-  describe('idempotency lookup survives GitHub search lag (the list endpoint is consistent, search is not)', () => {
+  // Measured on the real API (Closet pilot, 2026-12-02): a new issue takes ~8 s to show up in the list (filtered or not), though a fetch by number sees it
+  // at once. So the marker lookup is a safety net for a LATER retry (crash, resume), and the run ledger is what covers a retry within seconds.
+  describe('the list lags too: the marker lookup alone cannot dedupe a retry made seconds after the create', () => {
+    const input = (parent) => ({ parentId: parent, tcId: 'TC-001', title: 't', idempotencyKey: 'P-TC-001' });
+
+    test('KNOWN LIMIT: an immediate retry through the adapter alone makes a second item; once the list catches up, a retry is deduplicated', async () => {
+      const mock = createGithubMock();
+      mock.state.listLag = true;
+      const adapter = make(mock);
+      const parent = mock.seedTicket({ title: 'Parent' });
+      const first = await run(adapter, 'create-test', input(parent));
+      const tooSoon = await run(adapter, 'create-test', input(parent));
+      assert.equal(tooSoon.deduplicated, false, 'the lookup cannot see an issue the list has not shown yet');
+      assert.equal(mock.createdItems().length, 2);
+
+      mock.settle();
+      const later = await run(adapter, 'create-test', input(parent));
+      assert.equal(later.deduplicated, true, 'after the lag the marker is found');
+      assert.ok([first.id, tooSoon.id].includes(later.id));
+      assert.equal(mock.createdItems().length, 2, 'and nothing more is created');
+    });
+
+    test('the run ledger covers that window: an immediate retry is skipped without asking GitHub to list or create anything', async () => {
+      const mock = createGithubMock();
+      mock.state.listLag = true;
+      const adapter = make(mock);
+      const parent = mock.seedTicket({ title: 'Parent' });
+      const ledger = openLedger({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'gh-lag-ledger-')) });
+      const first = await runOnce(adapter, 'create-test', input(parent), { ledger, runId: 'run-1' });
+      const seen = mock.calls.length;
+      const again = await runOnce(adapter, 'create-test', input(parent), { ledger, runId: 'run-1' });
+      assert.equal(again.deduplicated, true);
+      assert.equal(again.fromLedger, true);
+      assert.equal(again.id, first.id);
+      assert.equal(mock.createdItems().length, 1, 'no duplicate');
+      assert.equal(mock.calls.length, seen, 'the tracker was not touched at all');
+    });
+  });
+
+  describe('idempotency lookup does not depend on the search index (search lag does not matter to it)', () => {
     test('a lost response followed by an immediate retry does NOT create a duplicate, even though search cannot see the new issue yet', async () => {
       const mock = createGithubMock();
       mock.state.searchLag = true; // new issues are absent from search results until settle()

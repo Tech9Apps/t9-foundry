@@ -67,11 +67,17 @@ function create({ settings = {}, env = process.env, fetch, baseUrl, timeoutMs, r
     return { items: (json.items || []).slice(0, limit).map(summarize) };
   }
 
-  // Idempotency lookup deliberately uses the LIST endpoint, not search. GitHub's search index is
-  // eventually consistent: an issue created a moment ago can be missing from search results for
-  // seconds, so a retry right after a lost response would miss it and create a duplicate. Listing
-  // is read-after-write consistent. It is scoped by label (a test case carries the test label and
-  // its parent id; a bug carries `bug`) so it stays cheap and finds items however old they are.
+  // Idempotency lookup uses the LIST endpoint rather than search. It is scoped by label (a test case
+  // carries the test label and its parent id; a bug carries `bug`) so it stays cheap and finds items
+  // however old they are.
+  //
+  // MEASURED, not assumed (Closet pilot, 2026-12-02): neither the list nor search is read-after-write
+  // consistent. A new issue was visible to a direct fetch at once, but took about 8 s to appear in the
+  // filtered AND the unfiltered list (search: about 4-6 s). So this lookup can only be trusted for an
+  // item created more than ~10 s ago: it is the safety net for a crash and a later resume. A retry made
+  // within seconds of the first attempt is covered by the run ledger (lib/once.js), which skips a key it
+  // knows is done without asking GitHub. An earlier version of this comment called the list consistent;
+  // the first live smoke run found a duplicate test case because of that belief.
   async function findByKey(key, { op, input } = {}) {
     const labels = op === 'create-test' ? [testLabel, String(input.parentId)] : op === 'create-bug' ? ['bug'] : [];
     const listPage = async (page) => {
