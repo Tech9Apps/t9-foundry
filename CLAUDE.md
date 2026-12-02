@@ -120,6 +120,9 @@ bats tests/results.bats             # structured test results: parsers, framewor
 bats tests/triage.bats              # failure triage: classifier, planner, orchestrator, seeded scenarios, rubric + prose drift
 bats tests/commands-adapter-drift.bats  # command prose vs the CLIs it tells a model to call
 bats tests/evals.bats               # golden scenario evals (3 demo tickets x 3 trackers x failure drills)
+bats tests/ledger.bats              # run ledger: idempotency, locks, budgets, run summary (report.js)
+bats tests/settings-lint.bats       # settings.json: hook paths, allowlist rules, ask rules
+bats tests/suite-wiring.bats        # every .bats file and every node *.test.js is run by the suite
 ```
 
 **Run a single test by name pattern:**
@@ -142,6 +145,8 @@ bash scripts/check-prereqs.sh
 **Failure triage** (`scripts/triage/`, design in `docs/phase-2-design.md`, binding rubric in `.claude/memory/failure-triage-rules.md`): `/run-and-triage` runs the suite, re-runs failing specs, and classifies each failure as `product-bug`, `test-bug`, `flaky`, `environment` or (strictly, as a last resort with a named reason, never acted on) `undetermined` — by **code** (`classify.js`, ordered rules, each verdict carrying its rule id, evidence, confidence and `act` vs `propose`), not by the model. `plan.js` checks the tracker (read-only) so a bug is commented on, not duplicated, and a defect whose only report is closed is a regression. Only product bugs are ever filed; flaky tests and outages are reported; stale tests are proposed — and, only if `triage.selfHeal.enabled` (off by default) or `--heal`, a stale test-id is renamed by `scripts/triage/heal.js` on a local `qa/heal-*` branch: exact rename only, every changed line proven to differ only by the id, validated by re-run, fully reverted on any failure, **never pushed**. Re-runs and the confidence threshold are set in `qa-config.json` under `triage`. Seeded scenarios in `demo/scenarios/` are run for real by `tests/triage/scenarios.test.js`.
 
 **Structured test results** (`scripts/results/`, documented in `docs/test-results.md`): `run.js --framework <f>` runs a suite so it also writes a JUnit/TAP/JSON report and normalizes it (`normalize.js` handles an existing report) into `schemas/run-result.schema.json`. `run-spec-tests.md` and the demo read results this way instead of scraping console output. Exit 3 means "no trustworthy report" (crash, hang, zero tests, or exit code contradicting the report) and is never a pass.
+
+**Run ledger and reporting** (`scripts/ledger/`, `scripts/report.js`; operator's guide `docs/ledger.md`, design `docs/phase-3-design.md`): off unless `qa-config.json` has a `ledger` block. It records each run, claims idempotency keys so a retried write does not duplicate, takes environment and ticket locks, and applies a per-ticket cooldown and a wall-clock budget (`orchestrate.js` exits 4 when it refuses a run and 5 when a budget stops it). `report.js --run-id ID` renders a deterministic summary of a run: stdout, `$GITHUB_STEP_SUMMARY` inside GitHub Actions, a ticket-comment input file, and Slack only with `--slack`.
 
 **The embedded demo** (`demo/`): `bash demo/run-demo.sh` is the 2-minute tour; `/demo` is the guided version. `demo/app` has two *planted* bugs — `cd demo/app && npm test` is expected to show 2 failures (`DEMO-101/TC-005`, `DEMO-102/TC-006`), and `tests/demo.bats` pins exactly that. Don't "fix" them in `src/`; the fixes live in `demo/fixes.patch`.
 
