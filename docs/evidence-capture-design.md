@@ -1,6 +1,6 @@
 # Evidence capture design: what a failing test saw
 
-Status: **planned, not built.** Written and reviewed before the code, like the phase designs ([phase-2-design.md](./phase-2-design.md),
+Status: **planned, not built. Decisions 1 to 4 accepted as recommended (2026-12-02).** Written and reviewed before the code, like the phase designs ([phase-2-design.md](./phase-2-design.md),
 [phase-3-design.md](./phase-3-design.md)). When the build changes the design, a "What the build changed" section is added at the bottom;
 the plan above it is not rewritten.
 
@@ -41,7 +41,7 @@ could not even use the evidence if it had it:
 - Add a verdict class, change a confidence, or let anything promote a `propose`. `classify.js` stays the only place a verdict is made.
 - Capture evidence for other frameworks. Only Playwright is covered; Cypress and the others are a later recipe each.
 
-## Proposed design (open until reviewed)
+## Design
 
 ### 1. Carry the attachment paths (no model, no classification change)
 
@@ -72,9 +72,9 @@ page state next to the error. **Posting page text to a tracker is outward-facing
 - The reason for the default: a snapshot is whatever the page showed, which on a real client app can be customer names, emails or
   account numbers. The pilot app shows nothing sensitive in its page text; most targets will not be that lucky.
 
-## Decisions I need from you
+## Decisions (all four accepted as recommended, 2026-12-02)
 
-| # | Question | My recommendation |
+| # | Question | Decision |
 |---|---|---|
 | 1 | Is "attach the evidence, keep the verdict a proposal" enough, or do you want a rule that tries to call state failures `product-bug`? | Enough. A rule that guesses who is wrong is the false-positive source this harness was built to avoid. Revisit after real runs. |
 | 2 | Snapshot to the tracker: default off, as above? | Off, with `evidence.attachSnapshot` to turn it on per project. |
