@@ -31,6 +31,8 @@ const { usage, readJson, parseFlags, jsonPrinter } = require('../lib/cli');
 
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 const MARKER = '.qa-results-raw';
+const TAIL_CHARS = 4000; // how much of a --quiet runner's output is kept for a NO_REPORT error
+const EXIT_GRACE_MS = 300; // after a --quiet runner exits, how long its output streams get to finish before the run ends anyway
 // Only reports this tool (or the frameworks it drives) writes. Used to refuse clearing a directory that holds anything else.
 const OURS = /^(results[-\w.]*\.(xml|json|tap)|\.qa-results-raw)$/;
 
@@ -90,10 +92,19 @@ function runChild({ spawn, command, args, env, cwd, timeoutMs, quiet }) {
     try {
       // Its own process group: `npx playwright test` is a launcher, and killing only it leaves the workers and browsers running (writing into a
       // folder the next run clears). The whole group is killed instead, on a timeout and when this process is told to stop.
-      child = spawn(command, args, { cwd, env, stdio: quiet ? 'ignore' : ['ignore', 2, 2], detached: process.platform !== 'win32' });
+      // --quiet keeps the runner off the caller's stderr, but not out of reach: its output is piped and only the last TAIL_CHARS are kept, because when no
+      // report appears (no test files found, a port already in use) that tail is the only place the runner says why. Discarding it left a NO_REPORT with no reason.
+      child = spawn(command, args, { cwd, env, stdio: quiet ? ['ignore', 'pipe', 'pipe'] : ['ignore', 2, 2], detached: process.platform !== 'win32' });
     } catch (err) {
       resolve({ spawnError: err });
       return;
+    }
+    let tail = '';
+    if (quiet) {
+      // a pipe nobody reads fills up and stalls the runner, so both streams are always drained
+      for (const stream of [child.stdout, child.stderr]) {
+        if (stream) stream.on('data', (chunk) => { tail = (tail + chunk.toString('utf8')).slice(-TAIL_CHARS); });
+      }
     }
     ACTIVE.add(child);
     const stop = () => killGroup(child, 'SIGKILL');
@@ -107,7 +118,20 @@ function runChild({ spawn, command, args, env, cwd, timeoutMs, quiet }) {
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
     child.on('error', (err) => { done(); resolve({ spawnError: err }); });
-    child.on('close', (code, signal) => { done(); resolve({ code, signal, timedOut }); });
+    let settled = false;
+    let grace;
+    const finish = (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(grace);
+      done();
+      for (const stream of [child.stdout, child.stderr]) if (stream && stream.destroy) stream.destroy(); // let go of a pipe a leftover process still holds
+      resolve({ code, signal, timedOut, tail });
+    };
+    child.on('close', finish);
+    // 'close' waits for every stdio stream to end, and a process the runner left running keeps a pipe open: with `stdio: 'ignore'` that could not happen,
+    // with a pipe it would make this wait out the whole timeout. So the run ends when the runner does, after a moment for the last of its output to arrive.
+    if (quiet) child.on('exit', (code, signal) => { grace = setTimeout(() => finish(code, signal), EXIT_GRACE_MS); });
   });
 }
 
@@ -159,7 +183,9 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
     const durationMs = now() - started;
     const base = { command, durationMs, resultPath };
     const noReport = (message, extra = {}) => {
-      out({ ok: false, ...base, ...extra, error: { code: 'NO_REPORT', message } });
+      // what the runner said at the end, when --quiet kept it (a run that wrote a report never gets here, so a green or failing run is not weighed down by it)
+      const runnerOutput = run.tail && run.tail.trim() ? { runnerOutput: run.tail } : {};
+      out({ ok: false, ...base, ...extra, error: { code: 'NO_REPORT', message, ...runnerOutput } });
       return 3;
     };
 
