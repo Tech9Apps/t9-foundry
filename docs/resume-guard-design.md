@@ -1,6 +1,6 @@
 # Resume guard design: a retry after an unknown outcome must not trust a listing that lags
 
-Status: **planned, not built. Decisions 1 to 4 below are proposed, not yet accepted.** Written and reviewed before the code, like [phase-3-design.md](./phase-3-design.md) and
+Status: **planned, not built. Decisions 1 to 4 accepted as recommended (2026-12-03).** Written and reviewed before the code, like [phase-3-design.md](./phase-3-design.md) and
 [evidence-capture-design.md](./evidence-capture-design.md). When the build changes the design, a "What the build changed" section is added at the bottom; the plan above it is not
 rewritten.
 
@@ -89,9 +89,9 @@ The cost is one extra read, only in the rare case. The wait happens only when th
   the message [phase-3-design.md](./phase-3-design.md) promised ("could not confirm; retrying under the same key").
 - The wait is an injected `sleep` (like the injected `now` that `runOnce` already takes), so tests never really wait.
 
-## Decisions
+## Decisions (all four accepted as recommended, 2026-12-03)
 
-Each has a recommendation, in the order I would take them. These need a yes before the build.
+Each had a recommendation, in the order I would take them.
 
 | # | Decision | Recommend | Alternative, and why not |
 |---|---|---|---|
