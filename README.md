@@ -296,6 +296,7 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
     ├── phase-3-design.md       # Ledger, idempotency, reporting: design and what changed
     ├── evidence-capture-design.md # Carrying a failing test's page snapshot into triage: design and what changed
     ├── resume-guard-design.md  # Proposed: a retry after an unknown outcome waits out a lagging listing
+    ├── phase-4-design.md       # Proposed: autonomy tiers, tier-gate hook, kill switch, launcher, CI triggers
     └── model-routing-design.md # Proposed: choosing a model per stage to spend fewer tokens
 ```
 

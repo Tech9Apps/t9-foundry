@@ -109,7 +109,7 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 
 ## Phase 4 — Autonomy tiers and triggers *(medium)*
 
-> **Status — not started.** Needs `docs/phase-4-design.md` merged before its code (see Delivery). Things earlier phases handed to it, so the design does not rediscover them:
+> **Status — design proposed, not built.** The plan, with the decisions taken, the proposed defaults and the open questions, is in [phase-4-design.md](./phase-4-design.md); it merges before any code (see Delivery), and where it differs from the outline below the design doc wins (for example it proposes an additive `autonomy` block with no `schemaVersion`). Things earlier phases handed to it, so the design does not rediscover them:
 >
 > - **Turn and cost caps are the launcher's to enforce.** Phase 3 only records and exposes them (`ledger budget-check`, `ledger budget-record`). `claude -p --max-turns` exists in the CLI binary (2.1.294) but is **not listed in `claude --help`**: verify it, and treat the documented `--max-budget-usd` as the hard cap.
 > - **Locks protect one machine.** Two CI runners do not share `.qa-ledger/`, so the workflow's `concurrency:` groups are what stop two jobs overlapping.
