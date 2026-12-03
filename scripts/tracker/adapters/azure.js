@@ -83,6 +83,8 @@ function create({ settings = {}, env = process.env, fetch, baseUrl, timeoutMs, r
     return { items: items.map((wi) => summary({ id: wi.id, title: f(wi, 'System.Title'), url: htmlUrl(wi), status: f(wi, 'System.State'), open: !AZ_CLOSED.test(f(wi, 'System.State') || ''), createdAt: f(wi, 'System.CreatedDate'), dismissed: azDismissed(wi) })) };
   }
 
+  // Whether this listing lags a fresh write has NOT been measured on Azure DevOps (GitHub's took ~8 s). Until `smoke.js --source azure --yes` has run live, a retry made within
+  // seconds of a create is covered by the run ledger (lib/once.js), not by this lookup.
   async function findByKey(key) {
     // A tag query can also return items whose tag merely CONTAINS ours (qa-key-bug-10 for qa-key-bug-1), so ask for several and keep the exact one.
     const hits = await runQuery(`[System.Tags] CONTAINS '${wiqlString(keyTag(key))}'`, 20);
