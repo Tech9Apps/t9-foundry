@@ -5,7 +5,9 @@ intended and compare it with what shipped. When the build changes the design, a 
 bottom (as in [phase-3-design.md](./phase-3-design.md)); the plan above it is not rewritten.
 
 Parent plan: [v2-plan.md](./v2-plan.md), "Phase 4". Phases 0-3 are on `main`, and so are the pilot fixes made against `jgifford78/Closet`
-(Vitest recipe, evidence capture, list-lag notes, resume guard). Written 2026-12-03.
+(Vitest recipe, evidence capture, list-lag notes, resume guard). Written 2026-12-03. The owner accepted every proposed default in the
+first draft of this PR as written on the same day ("take defaults"); they are recorded below as decisions, and the open questions at the
+end are marked answered. Code starts only after this merges and the owner says go.
 
 ## Decisions already made
 
@@ -19,10 +21,18 @@ Parent plan: [v2-plan.md](./v2-plan.md), "Phase 4". Phases 0-3 are on `main`, an
 | 6 | Jira is out of the v2.0 autonomous run | Decided 2026-12-02: no Jira project to verify a REST adapter against. Jira stays on the Atlassian MCP, interactive only. |
 | 7 | Self-heal is in v2.0, off by default | Built in Phase 2. Phase 4 adds one thing to it: publishing the heal branch as a pull request (see "What each tier covers"). |
 | 8 | Pilot tier | `fileBug=auto` on the Closet sandbox only. The defaults shipped for real teams stay conservative and are set from the pilot's evidence. |
+| 9 | Config shape (accepted 2026-12-03) | An additive optional `autonomy` block, **no `schemaVersion`**. Absent means all `propose`. |
+| 10 | Gate scope (accepted 2026-12-03) | The tier gate is active only when `QA_AUTONOMOUS=1`. |
+| 11 | Who acts (accepted 2026-12-03) | Code acts (`act.js`), the model drafts text; pinned command prose is not edited. |
+| 12 | Loosening a tier (accepted 2026-12-03) | 10 autonomous runs in a row with zero unexpected denials, zero duplicates and zero reverted actions. |
+| 13 | Approval and heal publishing (accepted 2026-12-03) | Proposals are approved by CLI first. `healTests=auto` may push a `qa/heal-*` branch and open a pull request, only through `publish-heal.js`. |
+| 14 | `postResults` (accepted 2026-12-03) | One tier covering the ticket comment file and `--slack`. |
+| 15 | Triggers and delivery (accepted 2026-12-03) | GitHub Actions only; one PR for the phase, built as six commits. The Closet pilot config gains the `autonomy` block once slice 1 lands. |
 
-## Proposed defaults (open until this PR is reviewed)
+## Defaults (accepted 2026-12-03)
 
-These are my recommendations, not decisions. Say so in review and they change.
+Proposed in the first draft of this PR and accepted by the owner as written. The wording is unchanged so a reader can see what was
+proposed; decisions 9-15 above are the record.
 
 - **No `schemaVersion` field.** The parent plan says "schema v2, `schemaVersion: 2`". The schema has no version field today, the root
   object accepts extra keys, and every block since v1 (`ledger`, `budget`, `report`, `triage`) arrived as an optional addition. An
@@ -301,6 +311,10 @@ the other four trackers are mock-verified only, so an `auto` tier on them is a d
 - **Not verified against real services or a live model**, by decision 2.
 
 ## Open questions for review
+
+**All answered 2026-12-03 ("take defaults"): each question was taken as its proposed answer, recorded as decisions 9-15. Questions 5 and 7 did
+not carry an explicit "(proposed)" marker in the first draft; they were read as: one `postResults` tier covering both, and yes to the
+Closet config once slice 1 lands. The text is kept as asked.**
 
 1. Drop `schemaVersion` in favour of an additive optional block (proposed), or keep the parent plan's `schemaVersion: 2`?
 2. Is "10 clean autonomous runs in a row, zero unexpected denials, zero duplicates, zero reverted actions" the right bar to loosen a tier?
