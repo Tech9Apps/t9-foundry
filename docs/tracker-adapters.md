@@ -160,6 +160,7 @@ regression: the vocabulary is per tracker and only as good as the words above. T
 | Bug is | issue titled `[BUG] …`, label `bug` | task named `[BUG] …` | a `Bug` work item | issue titled `[BUG] …`, label `bug` | a `bug`-kind issue |
 | Idempotency marker | `qa-harness-key:<key>` line in the body | same, in the description | tag `qa-key-<key>` | marker line in the description | marker line in the body |
 | Key lookup | **lists** issues by label (never search — GitHub's search index lags) | lists the configured list | WIQL query on the tag | lists by label | lists newest-first by kind |
+| List lag (a new item missing from the listing the key lookup reads) | **~8 s, measured** (2026-12-02, one repo) | **not measured** | **not measured** | **not measured** | **not measured** |
 | Link | `reference-in-body` | native | native relation | native "relates to" | `reference-in-body` |
 | Needs | — | — | the process must have a `Test Case` type and a `Bug` type (Basic has neither); bug bodies live in Repro Steps, which `search(kind: bug)` and `fetch` read; assignee lookup not done (needs a second host) | — | the repo's **issue tracker enabled**, and the account username |
 
@@ -168,10 +169,10 @@ regression: the vocabulary is per tracker and only as good as the words above. T
 | Tracker | Adapter | Verified against a mock | Verified against the real service |
 |---|:---:|:---:|:---:|
 | GitHub Issues | yes | yes | **partly**: smoke test run twice on 2026-12-02 against a real repo; 10 of 11 checks passed both times. The failing one (test-case retry) showed that GitHub's list lags ~8 s, so marker dedupe is a safety net for a later retry, not a guard for an immediate one (see below). `smoke.js` now waits for the lag and reports it; not yet re-run live with that change |
-| ClickUp | yes | yes | **not yet** |
-| Azure DevOps | yes | yes | **not yet** |
-| GitLab | yes | yes | **not yet** |
-| Bitbucket | yes | yes | **not yet** |
+| ClickUp | yes | yes | **not yet**; its list lag is unmeasured |
+| Azure DevOps | yes | yes | **not yet**; its list lag is unmeasured |
+| GitLab | yes | yes | **not yet**; its list lag is unmeasured |
+| Bitbucket | yes | yes | **not yet**; its list lag is unmeasured |
 | Jira | no — Atlassian MCP, interactive only | n/a | n/a |
 
 "Verified against a mock" means the 23-behavior contract suite plus adapter-specific tests pass, and the evals
@@ -199,7 +200,10 @@ What follows from it:
   visible to the key lookup"), reports the measured wait as a **warning**, and only then runs the retry checks. A listing that never catches up in the
   wait still fails the retry check, so a duplicate is never silent.
 - The mock gained `listLag` (new issues missing from every list call until `settle()`), so this stays held by tests. The other mocks still assume an
-  immediately consistent listing; the same probe has not been run on ClickUp, Azure DevOps, GitLab or Bitbucket.
+  immediately consistent listing, which is an assumption and not a finding: the same probe has not been run on ClickUp, Azure DevOps, GitLab or Bitbucket,
+  and GitLab and Bitbucket read their listing the same way GitHub does. GitLab's adapter said its listing was "consistent" with nothing measured behind it;
+  that claim is removed. To get a real number, run `node scripts/tracker/smoke.js --source <type> --yes` against a scratch project: the two "visible to the key lookup"
+  checks report how long a new item took. Until then, only the run ledger covers a retry made within seconds of a create, on all four.
 
 Known limits that follow from that, found in review and left as they are:
 
