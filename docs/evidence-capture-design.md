@@ -95,3 +95,30 @@ page state next to the error. **Posting page text to a tracker is outward-facing
   version is not established and will be recorded when a second version is tried).
 - The ARIA snapshot omits things a screenshot shows (colour, layout, an image's content).
 - The excerpt is a heuristic: a locator with no recognisable container gets the top of `main`, which may not be the relevant part.
+
+## What the build changed
+
+The plan above is unchanged. Building it against the real Closet output found these differences:
+
+- **The snapshot is copied at run time, not read at triage time.** Playwright clears and rewrites `test-results/` on every run, so by the time
+  `classify.js` ran, the main run's `error-context.md` had been overwritten by a re-run, or deleted by a passing one. `run.js` now copies it into
+  `<out>/raw/evidence/` right after the run (`raw/` is the directory it already owns and clears, so nothing else in `--out` is touched). The copy
+  is only made for a `.md` file of at most 512 KB, under a name built from the test's name, never from the report's path.
+- **The setting is `triage.attachSnapshot`, not `evidence.attachSnapshot`.** It is a triage setting, so it reuses the existing validation and
+  loader instead of a new top-level block. Default `false`. If the config cannot be read, `plan.js` falls back to off.
+- **Page text is its own field.** The excerpt and the sentence built from the page live in `verdict.snapshot` (in `triage.json`, on this machine).
+  `verdict.evidence`, which travels onward, carries none of it. `plan.js` adds the summary and excerpt to its actions only when
+  `attachSnapshot` is true, and otherwise adds one line saying a snapshot exists and where.
+- **The excerpt is centred on the closest text, not on a container.** An ARIA snapshot has no CSS classes, so "the container named in the
+  locator" (`.sheet`) cannot be found in it. The window is the lines around the closest text on the page (similarity of words, at least 0.3), or
+  the top of the page when nothing resembles the target. Capped at 2048 characters, secrets masked.
+- **The claim is narrower than the plan.** "Absent" is only said when Playwright itself reported `element(s) not found` (a DOM-level miss; a
+  visibility or timeout failure says nothing about absence), the locator's text or accessible name can be read (not a regular expression, not a
+  css-only locator, not a test id), the snapshot has at least 3 elements and is not an error page, and **every** failing attempt that has a
+  snapshot agrees. Anything else stays `LOCATOR_NO_EVIDENCE`. If the text IS on the page, no claim is made.
+- **The new reason is `LOCATOR_ABSENT_STATE`** (undetermined, 0.4, same as the one it refines). It is in the rules rubric and the report schema.
+- **Not done:** screenshots and traces are carried as paths only (decision 3) and are not copied, so their paths can go stale after a later run.
+
+Verified against real Playwright 1.65.2 output from the Closet pilot: its `error-context.md` is a fixture, and the two seeded failures were re-run
+through `orchestrate.js` (see the PR for what they produced).
+

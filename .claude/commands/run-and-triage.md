@@ -66,6 +66,11 @@ for a failure could not be ruled out, so filing may duplicate.
 
 ## 3. Evidence the orchestrator asked for
 
+A verdict with `reason: "LOCATOR_ABSENT_STATE"` already has its evidence: the framework's page snapshot is in `qa-results/triage.json` as
+`verdict.snapshot` (`summary`, `nearest`, `excerpt`). Do not capture the page again. Report it as a proposal and include the `summary`; it is
+still `undetermined`, because "the app did not do it" and "the test expects the wrong text" look the same on that page. The excerpt is page text,
+so it goes into a tracker comment or report only when `plan.json` carries it (`triage.attachSnapshot`).
+
 Any verdict with `reason: "LOCATOR_NO_EVIDENCE"` (a locator was not found and no snapshot was supplied) is **not an answer
 yet** — `undetermined` is a last resort, and this one is undetermined only because the evidence has not been gathered. The same
 holds for `NOT_RERUN`: re-run it. Gather the evidence before you report. For each such failure take its `token` from

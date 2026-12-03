@@ -168,6 +168,36 @@ test('Playwright JSON: a test skipped at declaration has no results at all, and 
   assert.deepEqual(r.totals, { total: 1, passed: 0, failed: 0, skipped: 1 });
 });
 
+// A failed Playwright test, with the files its last attempt left behind (names and shapes as Playwright 1.65.2 reports them, checked on the Closet pilot).
+const withAttachments = (status, attachments) => ({ config: {}, suites: [{ title: 'a.spec.ts', specs: [{ title: 'TC-001 saves', file: 'a.spec.ts', line: 3, tests: [{ status, results: [{ status: status === 'unexpected' ? 'failed' : 'passed', duration: 5, error: { message: 'boom' }, attachments }] }] }], suites: [] }] });
+const ATT = [
+  { name: 'screenshot', contentType: 'image/png', path: '/w/test-results/a/test-failed-1.png' },
+  { name: 'error-context', contentType: 'text/markdown', path: '/w/test-results/a/error-context.md' },
+  { name: 'trace', contentType: 'application/zip', path: '/w/test-results/a/trace.zip' },
+  { name: 'video', contentType: 'video/webm', path: '/w/test-results/a/video.webm' },
+  { name: 'inline-note', contentType: 'text/plain', body: 'aGk=' },
+];
+
+test('Playwright JSON: a failed test carries the paths of the files its attempt left (page snapshot, screenshot, trace)', () => {
+  const r = parseText(JSON.stringify(withAttachments('unexpected', ATT)), 'playwright-json');
+  assert.deepEqual(r.tests[0].attachments, [
+    { kind: 'screenshot', path: '/w/test-results/a/test-failed-1.png' },
+    { kind: 'error-context', path: '/w/test-results/a/error-context.md' },
+    { kind: 'trace', path: '/w/test-results/a/trace.zip' },
+  ]); // a video is not one we use; an attachment with no path (inline body) has nothing to read
+});
+
+test('Playwright JSON: a passing test carries no attachments, and a failed one with none carries no empty list', () => {
+  assert.equal(parseText(JSON.stringify(withAttachments('expected', ATT)), 'playwright-json').tests[0].attachments, undefined);
+  assert.equal(parseText(JSON.stringify(withAttachments('unexpected', [])), 'playwright-json').tests[0].attachments, undefined);
+});
+
+test('a result with attachments validates against schemas/run-result.schema.json', () => {
+  const validate = new Ajv({ allErrors: true, strict: false }).compile(require('../../schemas/run-result.schema.json'));
+  const result = parseText(JSON.stringify(withAttachments('unexpected', ATT)), 'playwright-json');
+  assert.ok(validate(result), JSON.stringify(validate.errors));
+});
+
 test('every fixture validates against schemas/run-result.schema.json', () => {
   const validate = new Ajv({ allErrors: true, strict: false }).compile(require('../../schemas/run-result.schema.json'));
   for (const name of ['node-test.tap', 'node-test.junit.xml', 'pytest.junit.xml', 'cypress.junit.xml', 'wdio', 'rspec.junit.xml', 'playwright.json', 'jest.json', 'nested.tap']) {

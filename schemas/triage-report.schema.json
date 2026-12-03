@@ -51,7 +51,20 @@
           "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
           "action": { "enum": ["act", "propose"], "description": "an undetermined verdict is always `propose`" },
           "cap": { "enum": ["unverified-format"], "description": "present when the verdict reached the threshold but was held at propose because its runner format is not trusted" },
-          "reason": { "enum": ["LOCATOR_NO_EVIDENCE", "LOCATOR_PRESENT", "LOCATOR_GONE", "EVIDENCE_FOR_OTHER_LOCATOR", "AUTH_OR_SESSION", "ERROR_PAGE", "CONSISTENT_TIMEOUT", "NOT_RERUN", "UNSTABLE_ERRORS", "UNATTRIBUTED_CRASH", "UNCLASSIFIED"], "description": "only on undetermined verdicts: the one reason, from a closed list, that no class could be named" },
+          "reason": { "enum": ["LOCATOR_NO_EVIDENCE", "LOCATOR_ABSENT_STATE", "LOCATOR_PRESENT", "LOCATOR_GONE", "EVIDENCE_FOR_OTHER_LOCATOR", "AUTH_OR_SESSION", "ERROR_PAGE", "CONSISTENT_TIMEOUT", "NOT_RERUN", "UNSTABLE_ERRORS", "UNATTRIBUTED_CRASH", "UNCLASSIFIED"], "description": "only on undetermined verdicts: the one reason, from a closed list, that no class could be named" },
+          "snapshot": {
+            "type": "object", "required": ["source", "target", "kind", "present", "summary", "excerpt"], "additionalProperties": false,
+            "description": "only with reason LOCATOR_ABSENT_STATE: what the page snapshot the framework wrote showed. Page text, so it is kept here (local) and apart from `evidence`; the plan includes it in anything that leaves the machine only when triage.attachSnapshot is true. See docs/evidence-capture-design.md.",
+            "properties": {
+              "source": { "enum": ["error-context"] },
+              "target": { "type": "string", "description": "the text or accessible name the test waited for" },
+              "kind": { "enum": ["text", "role"] },
+              "present": { "const": false },
+              "nearest": { "type": "object", "required": ["text", "similarity"], "additionalProperties": false, "properties": { "text": { "type": "string" }, "similarity": { "type": "number" } }, "description": "the closest text on the page, when anything resembles the target" },
+              "summary": { "type": "string" },
+              "excerpt": { "type": "string", "description": "the part of the page around the closest text (or the top of it), at most 2048 characters, secrets masked" }
+            }
+          },
           "evidence": { "type": "array", "minItems": 1, "items": { "type": "string" } },
           "proposal": {
             "type": "object", "required": ["kind", "from", "to"], "additionalProperties": false,

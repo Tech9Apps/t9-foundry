@@ -36,8 +36,8 @@ node_tests() { cd "$REPO_ROOT" && env -u NODE_TEST_CONTEXT node --test --test-re
   [[ "$output" =~ "# fail 0" ]]
 }
 
-@test "fingerprints, text signals and locator evidence pass their tests" {
-  for f in fingerprint.test.js text.test.js locators.test.js; do
+@test "fingerprints, text signals, locator evidence and the page-snapshot reader pass their tests" {
+  for f in fingerprint.test.js text.test.js locators.test.js snapshot.test.js; do
     run node_tests "$f"
     [ "$status" -eq 0 ]
     [[ "$output" =~ "# fail 0" ]]

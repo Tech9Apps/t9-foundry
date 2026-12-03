@@ -37,6 +37,7 @@ const { readReport } = require('./lib/documents');
 const { TrackerError } = require('../tracker/lib/errors');
 const { redactSecrets } = require('./lib/text');
 const { enabledLedger } = require('../ledger/lib/enable');
+const { triageConfig } = require('./lib/config');
 
 // Every step a plan can contain. The prose that tells a model what to do for each one is checked against this list
 // (tests/helpers/orchestrator-drift-check.js), so a step cannot be added here without telling the model about it.
@@ -121,7 +122,15 @@ function filedByLedger(ledger, fingerprint, adapter, now) {
   return hits.length ? { key: hits[0].key, id: String(hits[0].result.id), ...(hits[0].result.url ? { url: hits[0].result.url } : {}), filedAt: hits[0].completedAt } : null;
 }
 
-async function plan({ report, runId, adapter, trackerWarning, commentsDir, ledger, now = Date.now }) {
+// A verdict's page snapshot (verdict.snapshot) is page text, which can be someone's data. triage.json keeps it, on this machine; the plan is what a report or
+// a tracker comment is built from, so it carries the summary and the excerpt only when the project turned triage.attachSnapshot on, and otherwise only says it exists.
+function withSnapshot(v, attach) {
+  if (!v.snapshot) return v.evidence;
+  if (!attach) return [...v.evidence, 'a page snapshot was captured; it is in triage.json (verdict.snapshot) and not repeated here, because triage.attachSnapshot is off'];
+  return [...v.evidence, `page snapshot: ${v.snapshot.summary}`, `page excerpt:\n${v.snapshot.excerpt}`];
+}
+
+async function plan({ report, runId, adapter, trackerWarning, commentsDir, ledger, attachSnapshot = false, now = Date.now }) {
   // the token names a FILE (comments/<token>.json): a report with anything else in it is not one of ours, and nothing is written for it
   const badToken = report.verdicts.find((v) => !TOKEN.test(String(v.token)));
   if (badToken) throw usage(`a verdict has a token that is not a fingerprint token (qafp + 12 hex digits): ${JSON.stringify(String(badToken.token).slice(0, 40))}`);
@@ -133,7 +142,7 @@ async function plan({ report, runId, adapter, trackerWarning, commentsDir, ledge
     if (v.class === 'flaky') { actions.push({ ...base, step: v.action === 'act' ? 'report-flaky' : 'propose', reason: 'a flaky test is reported, never filed' }); continue; }
     if (v.class === 'environment') { actions.push({ ...base, step: v.action === 'act' ? 'report-environment' : 'propose', reason: 'environment problems are reported with a re-run advice, never filed' }); continue; }
     if (v.class === 'test-bug') { actions.push({ ...base, step: v.action === 'act' ? 'propose-test-fix' : 'propose', reason: v.cap ? CAP_REASON : 'the cause is named and, unless self-heal is enabled and succeeds, nothing is edited', evidence: v.evidence, ...(v.proposal ? { proposal: v.proposal } : {}) }); continue; }
-    if (v.class === 'undetermined') { actions.push({ ...base, step: 'propose', reason: 'no rule has enough evidence', evidence: v.evidence }); continue; }
+    if (v.class === 'undetermined') { actions.push({ ...base, step: 'propose', reason: 'no rule has enough evidence', evidence: withSnapshot(v, attachSnapshot) }); continue; }
 
     // product-bug
     if (seen.has(v.fingerprint)) { actions.push({ ...base, step: 'duplicate-in-run', duplicateOf: seen.get(v.fingerprint), reason: 'same fingerprint as another failure in this run: one report covers both' }); continue; }
@@ -229,7 +238,10 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
     const { adapter, trackerWarning } = connectIfNeeded(report, { configPath: opts.config, source: opts.source, baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs, env, fetch });
     const commentsDir = opts.commentsDir || (opts.out ? path.join(path.dirname(opts.out), 'comments') : undefined);
     const led = enabledLedger({ configPath: opts.config, env, ledgerDir: opts.ledgerDir, now });
-    const data = await plan({ report, runId, adapter, trackerWarning, commentsDir, ledger: led && led.ledger, now });
+    // A config that cannot be read must not stop the plan (it degrades, with a warning, as before). For this setting the fallback is the strict one: page text stays out.
+    let attachSnapshot = false;
+    try { attachSnapshot = triageConfig({ configPath: opts.config, env }).attachSnapshot; } catch { /* unreadable or invalid: off */ }
+    const data = await plan({ report, runId, adapter, trackerWarning, commentsDir, ledger: led && led.ledger, attachSnapshot, now });
     writeCommentInputs(data.actions);
     for (const f of [opts.out && [opts.out, { ok: true, data }], opts.flakyOut && [opts.flakyOut, { runId, flaky: data.flaky }]].filter(Boolean)) {
       writeJson(f[0], f[1]);

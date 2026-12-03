@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { main, STEPS } = require('../../scripts/triage/plan');
+const { main, plan: planActions, STEPS } = require('../../scripts/triage/plan');
 const { classify } = require('../../scripts/triage/classify');
 const { createAdapter, run: callAdapter } = require('../../scripts/tracker/adapters');
 const { MOCKS } = require('../tracker/workspace');
@@ -574,6 +574,48 @@ describe('plan: the ordering and tie decisions, with dates and search order unde
       assert.equal(lax.step, step);
       const strict = (await planCore({ report: classify({ runs, threshold: 0.95 }), runId: 'r1', adapter: null })).actions[0];
       assert.equal(strict.step, 'propose', `${step} at threshold 0.95`);
+    }
+  });
+});
+
+// ── page snapshots (docs/evidence-capture-design.md): page text may be someone's data, so the plan carries it only when triage.attachSnapshot is on ──
+describe('plan: a page snapshot is carried only when attachSnapshot is on', () => {
+  const SNAP = '/w/qa-results/main/raw/evidence/0-abc.md';
+  const markdown = fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'results', 'real', 'playwright-1.65.2-closet.error-context.md'), 'utf8');
+  const details = "Error: expect(locator).toBeVisible() failed\n\nLocator: locator('.sheet').getByText('Last worn today')\nExpected: visible\nError: element(s) not found\n\nCall log:\n  - waiting for locator('.sheet').getByText('Last worn today')";
+  const att = { attachments: [{ kind: 'error-context', path: SNAP }] };
+  const absent = () => report([R(failing('wore', E('Error: expect(locator).toBeVisible() failed', 'failure', details), att)), R(failing('wore', E('Error: expect(locator).toBeVisible() failed', 'failure', details), att))], { readSnapshot: () => markdown });
+
+  test('the report really has the snapshot (so the cases below test the gate, not an absence)', () => {
+    assert.equal(absent().verdicts[0].reason, 'LOCATOR_ABSENT_STATE');
+    assert.match(absent().verdicts[0].snapshot.excerpt, /Not worn yet/);
+  });
+
+  test('off (the default): the action says a snapshot exists and where, and carries none of the page', async () => {
+    const p = await planActions({ report: absent(), runId: 'r1' });
+    const a = p.actions[0];
+    assert.equal(a.step, 'propose');
+    assert.match(a.evidence.join('\n'), /page snapshot was captured; it is in triage\.json/);
+    assert.doesNotMatch(JSON.stringify(p), /Not worn yet|paragraph: |Blue Jeans/);
+  });
+
+  test('explicitly off is the same as the default', async () => {
+    const p = await planActions({ report: absent(), runId: 'r1', attachSnapshot: false });
+    assert.doesNotMatch(JSON.stringify(p), /Not worn yet/);
+  });
+
+  test('on: the action carries the summary and the excerpt', async () => {
+    const p = await planActions({ report: absent(), runId: 'r1', attachSnapshot: true });
+    const text = p.actions[0].evidence.join('\n');
+    assert.match(text, /the closest text on it is "Not worn yet"/);
+    assert.match(text, /paragraph: Not worn yet/);
+  });
+
+  test('an undetermined verdict with no snapshot is planned exactly as before, whichever way the setting is', async () => {
+    const rep = report([R(failing('odd', E('Timeout 30000ms exceeded.', 'timeout')))]);
+    for (const attachSnapshot of [false, true]) {
+      const p = await planActions({ report: rep, runId: 'r1', attachSnapshot });
+      assert.deepEqual(p.actions[0].evidence, rep.verdicts[0].evidence);
     }
   });
 });

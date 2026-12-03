@@ -5,6 +5,8 @@ const { stripAnsi, truncate, firstLine, finish } = require('./shared');
 // Playwright's JSON reporter: suites[] -> suites[] -> specs[] -> tests[] (one per project) -> results[] (one
 // per attempt). `test.status` is expected | unexpected | flaky | skipped; flaky is the one only this format
 // reports natively: it failed, then passed on a retry.
+const KEPT_ATTACHMENTS = ['screenshot', 'error-context', 'trace'];
+
 function collect(suite, titles, out) {
   const here = suite.title && !/\.(spec|test)\.[cm]?[jt]sx?$/.test(suite.title) ? [...titles, suite.title] : titles;
   for (const spec of suite.specs || []) {
@@ -38,6 +40,10 @@ function toTest({ spec, test, suite, file }) {
     t.error = { message: truncate(firstLine(message) || message, 1000), kind: timedOut ? 'timeout' : 'failure' };
     const details = stripAnsi([err.message, err.stack].filter(Boolean).join('\n'));
     if (details && details !== t.error.message) t.error.details = truncate(details);
+    // The files that attempt left behind. Playwright (1.65 here) writes `error-context` (an ARIA snapshot of the page when it failed) next to the screenshot
+    // and trace, and lists all three by path. Only failures carry them, and only the ones we use; an attachment with no path is an inline body, nothing to read.
+    const files = ((last && last.attachments) || []).filter((a) => a && typeof a.path === 'string' && a.path && KEPT_ATTACHMENTS.includes(a.name)).map((a) => ({ kind: a.name, path: a.path }));
+    if (files.length) t.attachments = files;
   } else if (test.status === 'flaky') {
     t.flaky = true;
   }

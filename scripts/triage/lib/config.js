@@ -13,6 +13,9 @@ const DEFAULTS = {
   confidenceThreshold: 0.8,
   // Runner formats whose classification has been verified on REAL failure output: only these may let a product-bug or test-bug verdict act.
   trustedFormats: ['tap'],
+  // Page text from a failing test's snapshot (docs/evidence-capture-design.md) is kept in triage.json on this machine; it goes into the plan, which is what
+  // leaves for a tracker or a report, only when a project turns this on: a page can show customer names, emails or account numbers.
+  attachSnapshot: false,
   selfHeal: { enabled: false, paths: null, maxFiles: 5, maxLines: 20, branchPrefix: 'qa/heal-', maxAttemptsPerFingerprint: 1, attemptWindowDays: 7 },
 };
 const MAX_RERUNS = 5;
@@ -36,12 +39,13 @@ function validate(triage, where) {
   if (t === null || typeof t !== 'object' || Array.isArray(t)) throw usage(`${where}: "triage" must be an object`);
   const sh = t.selfHeal === undefined ? {} : t.selfHeal;
   if (typeof sh !== 'object' || sh === null || Array.isArray(sh)) throw usage(`${where}: "triage.selfHeal" must be an object`);
-  const known = { triage: ['reruns', 'confidenceThreshold', 'trustedFormats', 'selfHeal'], selfHeal: ['enabled', 'paths', 'maxFiles', 'maxLines', 'branchPrefix', 'maxAttemptsPerFingerprint', 'attemptWindowDays'] };
+  const known = { triage: ['reruns', 'confidenceThreshold', 'trustedFormats', 'attachSnapshot', 'selfHeal'], selfHeal: ['enabled', 'paths', 'maxFiles', 'maxLines', 'branchPrefix', 'maxAttemptsPerFingerprint', 'attemptWindowDays'] };
   for (const k of Object.keys(t)) if (!known.triage.includes(k)) throw usage(`${where}: unknown key "triage.${k}" (known: ${known.triage.join(', ')})`);
   for (const k of Object.keys(sh)) if (!known.selfHeal.includes(k)) throw usage(`${where}: unknown key "triage.selfHeal.${k}" (known: ${known.selfHeal.join(', ')})`);
   if (t.reruns !== undefined && !isInt(t.reruns, ...LIMITS.reruns)) throw usage(`${where}: "triage.reruns" must be a whole number from ${LIMITS.reruns[0]} to ${LIMITS.reruns[1]}`);
   if (t.confidenceThreshold !== undefined && !isConfidence(t.confidenceThreshold)) throw usage(`${where}: "triage.confidenceThreshold" must be a number above 0 and at most 1`);
   if (t.trustedFormats !== undefined && !(Array.isArray(t.trustedFormats) && t.trustedFormats.every((f) => FORMATS.includes(f)) && new Set(t.trustedFormats).size === t.trustedFormats.length)) throw usage(`${where}: "triage.trustedFormats" must be a list of distinct formats from: ${FORMATS.join(', ')} (an empty list means nothing may act)`);
+  if (t.attachSnapshot !== undefined && typeof t.attachSnapshot !== 'boolean') throw usage(`${where}: "triage.attachSnapshot" must be true or false`);
   if (sh.enabled !== undefined && typeof sh.enabled !== 'boolean') throw usage(`${where}: "triage.selfHeal.enabled" must be true or false`);
   if (sh.paths !== undefined && !(Array.isArray(sh.paths) && sh.paths.every((p) => typeof p === 'string' && p.length))) throw usage(`${where}: "triage.selfHeal.paths" must be a list of directory names`);
   if (sh.maxFiles !== undefined && !isInt(sh.maxFiles, ...LIMITS.maxFiles)) throw usage(`${where}: "triage.selfHeal.maxFiles" must be a whole number from ${LIMITS.maxFiles[0]} to ${LIMITS.maxFiles[1]}`);
@@ -50,7 +54,7 @@ function validate(triage, where) {
     if (sh[k] !== undefined && !isInt(sh[k], ...LIMITS[k])) throw usage(`${where}: "triage.selfHeal.${k}" must be a whole number from ${LIMITS[k][0]} to ${LIMITS[k][1]}`);
   }
   if (sh.branchPrefix !== undefined && !(typeof sh.branchPrefix === 'string' && /^qa\/[A-Za-z0-9._-]*$/.test(sh.branchPrefix))) throw usage(`${where}: "triage.selfHeal.branchPrefix" must start with "qa/" and use only letters, digits, . _ -`);
-  return { reruns: t.reruns, confidenceThreshold: t.confidenceThreshold, trustedFormats: t.trustedFormats, selfHeal: { ...sh } };
+  return { reruns: t.reruns, confidenceThreshold: t.confidenceThreshold, trustedFormats: t.trustedFormats, attachSnapshot: t.attachSnapshot, selfHeal: { ...sh } };
 }
 
 // Reads qa-config.json (explicit path, else the usual discovery) and returns the validated triage block merged over the
@@ -71,6 +75,7 @@ function triageConfig({ configPath, env = process.env } = {}) {
     reruns: v.reruns === undefined ? DEFAULTS.reruns : v.reruns,
     confidenceThreshold: v.confidenceThreshold === undefined ? DEFAULTS.confidenceThreshold : v.confidenceThreshold,
     trustedFormats: v.trustedFormats === undefined ? [...DEFAULTS.trustedFormats] : [...v.trustedFormats],
+    attachSnapshot: v.attachSnapshot === undefined ? DEFAULTS.attachSnapshot : v.attachSnapshot,
     selfHeal: {
       enabled: v.selfHeal.enabled === undefined ? DEFAULTS.selfHeal.enabled : v.selfHeal.enabled,
       paths: v.selfHeal.paths || (testDir ? [testDir] : DEFAULTS.selfHeal.paths),

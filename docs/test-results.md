@@ -37,6 +37,11 @@ One JSON document ([`schemas/run-result.schema.json`](../schemas/run-result.sche
 - **`ticket` / `caseId`** are read from the test name (`DEMO-101/TC-002: …`, or `TC-002`, or pytest's `test_TC_002_…`),
   which is how a failing test is tied back to the manual test case and the ticket it came from.
 - **`error.kind`** — `failure` (an assertion), `error` (the test crashed or its setup did) or `timeout`.
+- **`attachments`** (Playwright, failed tests only) — the files the failing attempt left: `error-context` (a snapshot of the page when it failed),
+  `screenshot` and `trace`, each as `{ kind, path }`. Playwright rewrites `test-results/` on every run, so `run.js` copies the `error-context`
+  file into `qa-results/raw/evidence/` the moment the run ends and points the path at the copy (a missing, non-markdown or over-512 KB file is
+  dropped with one warning). Screenshot and trace paths are as the report gave them and may be overwritten by a later run. Triage reads the
+  snapshot: see [evidence-capture-design.md](./evidence-capture-design.md).
 - **`flaky: true`** — it failed, then passed on a retry. Counted as passed, but flagged. Only formats that record
   retries can say so (Playwright JSON, JUnit `<flakyFailure>`); Jest and TAP cannot.
 
