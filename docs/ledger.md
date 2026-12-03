@@ -25,6 +25,11 @@ A relative `dir` is relative to the config file, not to where you happened to ru
 Other settings that need it: `budget.cooldownMinutes` and the run locks (both are ignored without a ledger, and a cooldown with no ledger says
 so in the run's warnings). The wall-clock limit `budget.maxWallClockMs` works without one.
 
+`ledger.listLagWindowMs` (default `30000`, `0` to 300000) is the **resume guard**: a tracker's listing can lag a fresh write, so a retry made right after an
+attempt whose outcome is unknown (a timeout, a dropped connection, a 5xx, a run that died) waits out the rest of this window, and looks again, before it
+creates anything. It costs nothing on a first attempt or a finished key. `0` turns it off. Only GitHub's lag has been measured (about 8 s); see
+[resume-guard-design.md](resume-guard-design.md) and [tracker-adapters.md](tracker-adapters.md).
+
 ## What is in the folder
 
 ```

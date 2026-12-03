@@ -89,7 +89,7 @@ function create({ settings = {}, env = process.env, fetch, baseUrl, timeoutMs, r
   }
 
   // Whether this listing lags a fresh write has NOT been measured on ClickUp (GitHub's took ~8 s). Until `smoke.js --source clickup --yes` has run live, a retry made within
-  // seconds of a create is covered by the run ledger (lib/once.js), not by this lookup.
+  // seconds of a create is covered by the run ledger (lib/once.js) and, after an attempt whose outcome is unknown, by its resume guard (docs/resume-guard-design.md), not by this lookup.
   async function findByKey(key) {
     const hit = (await listTasks()).find((t) => hasMarker(t.description || t.text_content, key));
     return hit ? { id: String(hit.id), url: hit.url } : null;

@@ -26,6 +26,15 @@
     "resumed": {
       "type": "boolean",
       "description": "a run that died had claimed this write; it was taken over"
+    },
+    "lagWaitMs": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "the resume guard waited this many milliseconds for the tracker's listing to catch up before it looked again (docs/resume-guard-design.md); present only when it waited"
+    },
+    "lagUnconfirmed": {
+      "type": "boolean",
+      "description": "true when it waited and the item was still not visible, so it was created under the same key; the marker will dedupe a later retry"
     }
   }
 }

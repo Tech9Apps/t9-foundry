@@ -76,7 +76,7 @@ function create({ settings = {}, env = process.env, fetch, baseUrl, timeoutMs, r
   // filtered AND the unfiltered list (search: about 4-6 s). So this lookup can only be trusted for an
   // item created more than ~10 s ago: it is the safety net for a crash and a later resume. A retry made
   // within seconds of the first attempt is covered by the run ledger (lib/once.js), which skips a key it
-  // knows is done without asking GitHub. An earlier version of this comment called the list consistent;
+  // knows is done without asking GitHub; after an attempt whose outcome is unknown (a timeout, a dead owner) its resume guard waits out the lag first (docs/resume-guard-design.md). An earlier version of this comment called the list consistent;
   // the first live smoke run found a duplicate test case because of that belief.
   async function findByKey(key, { op, input } = {}) {
     const labels = op === 'create-test' ? [testLabel, String(input.parentId)] : op === 'create-bug' ? ['bug'] : [];

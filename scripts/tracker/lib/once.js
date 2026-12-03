@@ -20,6 +20,16 @@ const { validate } = require('./contract');
 const { TrackerError } = require('./errors');
 
 const LEDGERED = new Set(['create-test', 'create-bug', 'comment']);
+
+// The resume guard (docs/resume-guard-design.md). A tracker's listing can lag a fresh write (GitHub's took ~8 s), and the adapter's key lookup reads that listing. So
+// a retry that follows an attempt whose OUTCOME IS UNKNOWN may not see the item that attempt created. These are the outcomes that leave it unknown: no answer, a
+// 5xx (which can still have committed), an error after the request went out, and an owner that died. Any other failure is a 4xx the tracker answered: nothing was created.
+const AMBIGUOUS = new Set(['TIMEOUT', 'NETWORK', 'UPSTREAM_ERROR', 'UNEXPECTED', 'OWNER_GONE']);
+// No write outlives this (four times the 15 s request timeout): the latest a dead owner can have created its item is its claim plus this.
+const WRITE_BOUND_MS = 60 * 1000;
+const DEFAULT_LAG_WINDOW_MS = 30 * 1000;
+const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const span = (ms) => (ms < 1000 ? `${ms}ms` : `${Math.round(ms / 1000)}s`);
 // No write takes this long (an HTTP request times out in seconds): a claim held for longer than this by a process that merely LOOKS alive (a reused process
 // id, a hung writer, a container whose name never changes) is treated as abandoned.
 const CLAIM_STALE_MS = 15 * 60 * 1000;
@@ -35,7 +45,26 @@ const resultOf = (data) => ({
   ...(typeof data.deduplicated === 'boolean' ? { deduplicated: data.deduplicated } : {}),
 });
 
-async function runOnce(adapter, op, rawInput, { ledger, runId, warn = () => {}, now = Date.now } = {}) {
+// The earlier attempt was a failed claim: it ended at `previousFailure.at`. A record from before that field existed has no time, which counts as just now (the whole window).
+const priorOf = (pf, now) => {
+  if (!pf || typeof pf.code !== 'string') return null;
+  const at = Date.parse(pf.at);
+  return { code: pf.code, latestCreate: Number.isFinite(at) ? at : now() };
+};
+
+// Before the write, after an unknown outcome: look once; on a miss, wait out what is left of the window. Returns how long it waited, or 0.
+// latestCreate + window - now: the item cannot have been created later than `latestCreate`, and the listing needs `window` from then. Never more than the window.
+async function waitOutLag(adapter, op, input, prior, { now, sleep, lagWindowMs }) {
+  if (!prior || !AMBIGUOUS.has(prior.code) || !(lagWindowMs > 0)) return 0;
+  const waitMs = Math.min(prior.latestCreate, now()) + lagWindowMs - now();
+  if (!(waitMs > 0)) return 0;
+  const seen = op === 'comment' ? await adapter.findCommentByKey(input.id, input.idempotencyKey) : await adapter.findByKey(input.idempotencyKey, { op, input });
+  if (seen) return 0; // visible already: run() finds it again and returns it, with nothing to wait for
+  await sleep(waitMs);
+  return waitMs;
+}
+
+async function runOnce(adapter, op, rawInput, { ledger, runId, warn = () => {}, now = Date.now, sleep = realSleep, lagWindowMs = DEFAULT_LAG_WINDOW_MS } = {}) {
   const input = validate(op, rawInput); // a bad input or key is refused before anything is claimed
   if (!ledger || !LEDGERED.has(op) || !input.idempotencyKey) return run(adapter, op, rawInput);
 
@@ -58,22 +87,33 @@ async function runOnce(adapter, op, rawInput, { ledger, runId, warn = () => {}, 
   let c = safe(() => ledger.claim(key, { runId }), null);
   if (!c) return run(adapter, op, rawInput); // the ledger cannot be used: the adapter's own marker still dedupes
   let resumed = false;
+  let prior = c.won && c.tookOverFailed ? priorOf(c.claim.previousFailure, now) : null; // a failed attempt, taken over: did the tracker answer, and when did it stop listening
   if (!c.won) {
     if (c.state === 'done') return fromLedger(c.claim);
     if (stillWriting(c)) throw busy(c.claim);
     // Its owner is gone, or cannot be checked (another machine), or has held it too long. Resume: mark THAT claim failed (compare-and-set: if the key now holds
     // somebody else's claim this does nothing), then claim it. Exactly one resumer wins; the others find a live claim, or a finished one.
-    safe(() => ledger.fail(key, { code: 'OWNER_GONE', message: `claimed by run ${c.claim.runId || '(none)'}, process ${c.claim.pid} on ${c.claim.host}, which did not finish it` }, { expect: c.claim }));
+    const dead = c.claim;
+    safe(() => ledger.fail(key, { code: 'OWNER_GONE', message: `claimed by run ${dead.runId || '(none)'}, process ${dead.pid} on ${dead.host}, which did not finish it` }, { expect: dead }));
     c = safe(() => ledger.claim(key, { runId }), null);
     if (!c) return run(adapter, op, rawInput);
     if (!c.won) { if (c.state === 'done') return fromLedger(c.claim); throw busy(c.claim); } // someone else resumed it first
     resumed = true;
+    // The dead owner may have created the item at any moment up to its death, which was at or before now, and no write outlives WRITE_BOUND_MS after its claim.
+    // (The OWNER_GONE failure just recorded is dated now, not when the write happened, so it is not what to anchor on.)
+    const claimedAt = Date.parse(dead.claimedAt);
+    prior = { code: 'OWNER_GONE', latestCreate: Number.isFinite(claimedAt) ? Math.min(now(), claimedAt + WRITE_BOUND_MS) : now() };
   }
   const mine = c.claim;
   audit('action.claimed', { key, step: op, ...(target ? { target: String(target) } : {}) });
   active.add(key);
   try {
-    const data = await run(adapter, op, rawInput); // the adapter looks for the key's marker first: after a crash this is what adopts what was already created
+    const waitedMs = await waitOutLag(adapter, op, input, prior, { now, sleep, lagWindowMs });
+    let data = await run(adapter, op, rawInput); // the adapter looks for the key's marker first: after a crash this is what adopts what was already created
+    if (waitedMs > 0) {
+      data = { ...data, lagWaitMs: waitedMs, ...(data.deduplicated ? {} : { lagUnconfirmed: true }) };
+      if (!data.deduplicated) warn(`no item with this key was visible after waiting ${span(waitedMs)}; created under the same key (the marker will dedupe a later retry)`);
+    }
     const result = resultOf(data);
     const done = safe(() => ledger.complete(key, result, { expect: mine }), null);
     if (done && (done.mismatch || done.busy)) warn(`ledger: the claim on ${key} was taken over before its completion could be recorded; the item exists, and whoever holds the key adopts it`);
@@ -89,4 +129,4 @@ async function runOnce(adapter, op, rawInput, { ledger, runId, warn = () => {}, 
   }
 }
 
-module.exports = { runOnce, ledgerKey, LEDGERED, CLAIM_STALE_MS };
+module.exports = { runOnce, ledgerKey, LEDGERED, CLAIM_STALE_MS, AMBIGUOUS, WRITE_BOUND_MS, DEFAULT_LAG_WINDOW_MS };

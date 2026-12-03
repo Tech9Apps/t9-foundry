@@ -77,7 +77,7 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdin = p
     const led = LEDGERED.has(opts.op) ? enabledLedger({ configPath: opts.config, env, ledgerDir: opts.ledgerDir }) : null;
     const ledgerWarnings = [];
     const adapter = connect({ configPath: opts.config, source: opts.source, baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs, env, fetch });
-    const data = await runOnce(adapter, opts.op, input, { ledger: led && led.ledger, runId: opts.runId, warn: (m) => ledgerWarnings.push(m) });
+    const data = await runOnce(adapter, opts.op, input, { ledger: led && led.ledger, runId: opts.runId, lagWindowMs: led ? led.cfg.listLagWindowMs : undefined, warn: (m) => ledgerWarnings.push(m) });
     if (opts.contextFile) writeJson(opts.contextFile, toTicketContext(data));
     out({ ok: true, data, ...(ledgerWarnings.length ? { warnings: ledgerWarnings } : {}) });
     return 0;
