@@ -156,13 +156,15 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
         const created = await runOnce(adapter, 'create-test', {
           parentId: opts.parent, tcId: tc.tcId, title: tc.title, description: tc.description, priority: tc.priority, steps: tc.steps,
           idempotencyKey: `${slug(opts.parent)}-${tc.tcId}`,
-        }, { ledger: led && led.ledger, runId: opts.runId, warn: (m) => { if (!ledgerWarnings.includes(m)) ledgerWarnings.push(m); } });
+        }, { ledger: led && led.ledger, runId: opts.runId, now, lagWindowMs: led ? led.cfg.listLagWindowMs : undefined, warn: (m) => { if (!ledgerWarnings.includes(m)) ledgerWarnings.push(m); } });
         entry.status = created.deduplicated ? 'deduplicated' : 'created';
         entry.id = created.id;
         if (created.url) entry.url = created.url;
         if (created.repaired) entry.repaired = true;
         if (created.fromLedger) entry.fromLedger = true; // the ledger already had it: the tracker was not asked to create it again
         if (created.resumed) entry.resumed = true; // a run that died took it over from
+        if (created.lagWaitMs !== undefined) entry.lagWaitMs = created.lagWaitMs; // the resume guard waited this long for a lagging listing
+        if (created.lagUnconfirmed) entry.lagUnconfirmed = true; // ...and still did not see the item, so it was created under the same key
         try {
           const link = await run(adapter, 'link', { childId: created.id, parentId: opts.parent });
           entry.linked = link.linked;

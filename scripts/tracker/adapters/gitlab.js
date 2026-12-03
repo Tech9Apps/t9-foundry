@@ -59,7 +59,7 @@ function create({ settings = {}, env = process.env, fetch, baseUrl, timeoutMs, r
 
   // Lists by label rather than searching, as the GitHub adapter does (see it for why). An earlier version of this comment called the listing "consistent", with
   // nothing measured behind it; that is the belief the GitHub adapter held until a live run found a duplicate. Whether this listing lags a fresh write has NOT been measured on GitLab (GitHub's took ~8 s). Until `smoke.js --source gitlab --yes` has run live, a retry made within
-  // seconds of a create is covered by the run ledger (lib/once.js), not by this lookup.
+  // seconds of a create is covered by the run ledger (lib/once.js) and, after an attempt whose outcome is unknown, by its resume guard (docs/resume-guard-design.md), not by this lookup.
   async function findByKey(key, { op, input } = {}) {
     const labels = op === 'create-test' ? [testLabel, String(input.parentId)] : op === 'create-bug' ? ['bug'] : [];
     const listPage = async (page) => {

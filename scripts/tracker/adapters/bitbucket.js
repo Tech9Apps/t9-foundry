@@ -66,7 +66,7 @@ function create({ settings = {}, env = process.env, fetch, baseUrl, timeoutMs, r
   }
 
   // Lists newest-first by kind (a plain filtered listing, not text search) and checks the marker. Whether this listing lags a fresh write has NOT been measured on Bitbucket (GitHub's took ~8 s). Until `smoke.js --source bitbucket --yes` has run live, a retry made within
-  // seconds of a create is covered by the run ledger (lib/once.js), not by this lookup.
+  // seconds of a create is covered by the run ledger (lib/once.js) and, after an attempt whose outcome is unknown, by its resume guard (docs/resume-guard-design.md), not by this lookup.
   async function findByKey(key, { op, input } = {}) {
     let q = op === 'create-test' ? `kind = "task" AND title ~ "${bbql(input.tcId)}:"` : 'kind = "bug"';
     if (op !== 'create-test' && op !== 'create-bug') q = 'kind != "none"';

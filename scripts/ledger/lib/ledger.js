@@ -451,15 +451,18 @@ function openLedger({ dir, now = Date.now, pid = process.pid, host = os.hostname
     if (tryCreateClaim(key, mine)) return { won: true, claim: mine };
     let cur = readClaim(key);
     if (cur && cur.state === 'failed') {
+      let taken;
       // Only one caller at a time may replace a failed claim, and only if it is still the failed claim we looked at: another caller may have
       // taken it over (and written a fresh claim, or failed again) since.
       const r = withGuard(keyPath(key), () => {
         const again = readClaim(key);
         if (!again || again.state !== 'failed' || again.completedAt !== cur.completedAt) return false;
-        writeClaimAtomically(key, { ...mine, previousFailure: cur.error || null });
+        // when the failed attempt started and ended: the resume guard (docs/resume-guard-design.md) anchors on it
+        taken = { ...mine, previousFailure: cur.error ? { ...cur.error, claimedAt: cur.claimedAt, at: cur.completedAt } : null };
+        writeClaimAtomically(key, taken);
         return true;
       });
-      if (r.guarded && r.value) return { won: true, claim: mine, tookOverFailed: true };
+      if (r.guarded && r.value) return { won: true, claim: taken, tookOverFailed: true };
       cur = readClaim(key);
     }
     if (!cur) { // it vanished between the two looks (pruned or taken over): look again, a few times

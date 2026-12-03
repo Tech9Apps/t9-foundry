@@ -194,6 +194,11 @@ What follows from it:
   seconds of the create, on GitHub or on any tracker whose listing lags.
 - The run ledger (`scripts/tracker/lib/once.js`) is what covers that window: it skips a key it knows is done without asking the tracker. A test holds
   both facts (`tests/tracker/github.test.js`, "the list lags too").
+- **The resume guard** covers the window the ledger cannot: a retry after an attempt whose outcome is **unknown** (`TIMEOUT`, `NETWORK`, `UPSTREAM_ERROR`,
+  `UNEXPECTED`, or a run that died), where the ledger holds a failed or abandoned claim and not a finished one. The retry looks for the key's marker once; on a
+  miss it waits out the rest of `ledger.listLagWindowMs` (default 30 s, `0` = off) and looks again before it creates. A definitive failure (a 4xx), a first
+  attempt and a finished key never wait. The result then carries `lagWaitMs`, and `lagUnconfirmed: true` plus a warning if it still saw nothing and
+  created. Design and limits: [resume-guard-design.md](./resume-guard-design.md); tests: `tests/tracker/resume-guard.test.js`.
 - A retry within seconds from a **different process or machine** (no shared ledger) is still exposed. A direct fetch is consistent, but a lost response
   leaves no id to fetch.
 - `smoke.js` calls the adapter without the ledger, so it now waits until the new item is visible to the key lookup (two checks, "a new bug / test case is
@@ -203,7 +208,7 @@ What follows from it:
   immediately consistent listing, which is an assumption and not a finding: the same probe has not been run on ClickUp, Azure DevOps, GitLab or Bitbucket,
   and GitLab and Bitbucket read their listing the same way GitHub does. GitLab's adapter said its listing was "consistent" with nothing measured behind it;
   that claim is removed. To get a real number, run `node scripts/tracker/smoke.js --source <type> --yes` against a scratch project: the two "visible to the key lookup"
-  checks report how long a new item took. Until then, only the run ledger covers a retry made within seconds of a create, on all four.
+  checks report how long a new item took. Until then the 30 s guard window is a guess for those four, and only the run ledger and the resume guard cover a retry made within seconds of a create.
 
 Known limits that follow from that, found in review and left as they are:
 

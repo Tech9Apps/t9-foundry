@@ -86,6 +86,15 @@
             "type": "boolean",
             "description": "a run that died had claimed this case; it was taken over"
           },
+          "lagWaitMs": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "the resume guard waited this many milliseconds for the tracker's listing to catch up before it looked again (docs/resume-guard-design.md)"
+          },
+          "lagUnconfirmed": {
+            "type": "boolean",
+            "description": "it waited and the case was still not visible, so it was created under the same key"
+          },
           "hint": {
             "type": "string",
             "description": "what to do about a problem the ledger may have caused (e.g. an item deleted on the tracker while the ledger still lists it)"

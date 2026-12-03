@@ -1,6 +1,6 @@
 # Resume guard design: a retry after an unknown outcome must not trust a listing that lags
 
-Status: **planned, not built. Decisions 1 to 4 accepted as recommended (2026-12-03).** Written and reviewed before the code, like [phase-3-design.md](./phase-3-design.md) and
+Status: **built (see "What the build changed" at the bottom). Decisions 1 to 4 accepted as recommended (2026-12-03).** Written and reviewed before the code, like [phase-3-design.md](./phase-3-design.md) and
 [evidence-capture-design.md](./evidence-capture-design.md). When the build changes the design, a "What the build changed" section is added at the bottom; the plan above it is not
 rewritten.
 
@@ -123,3 +123,20 @@ Plus the full suite (`bash tests/run-tests.sh`) and a mutation check on the two 
 - Comments: `findCommentByKey` lists a ticket's comments. Its lag is **unmeasured on every tracker, GitHub included**. The guard applies to it with the same window, as a precaution.
 - The wait blocks the CLI for up to the window. A caller with a shorter command timeout than 30 s (none of the pinned commands) would need a smaller `listLagWindowMs`.
 - ClickUp's create is several calls (task, checklist, items). The guard runs before `run` and does not change that path.
+
+## What the build changed
+
+The plan above held. What the build added or found:
+
+- **`ledger.claim` returned the wrong object.** It returned the claim it built, not the one it wrote, so `previousFailure` (written to the file only) was invisible to the
+  caller. It now returns what it wrote. Without this the guard would have had nothing to anchor a failed attempt on, and every test of that path would still have
+  looked plausible; the claim-path tests read it back from the real ledger.
+- **One clock.** The guard compares the ledger's timestamps with `runOnce`'s `now`, so `post-tests` now passes its `now` to `runOnce` as well as to the ledger. The CLI
+  uses the default for both.
+- **`latestCreate` is clamped to now.** A claim dated after now (a clock that moved) would otherwise wait longer than the window; a test holds the cap.
+- **Reported on `post-tests` entries too**, as `lagWaitMs` and `lagUnconfirmed`, and in the three result schemas. The decision-4 list said "the result"; the per-case
+  report is where a person reads it.
+- **A cost the design under-stated:** a dead owner that died *before* it wrote also waits (up to the window) and then creates once, because nothing can tell that
+  case from a lagging list. A test holds it. It happens only on a young abandoned claim.
+- **Mutation check:** six guards were broken one at a time (the ambiguous set, the dead-owner anchor, the clamp to now, the first lookup, the ambiguity test, the
+  comment lookup). Five were caught at once; the sixth (a comment looked up as an item) survived until the stub's item lookup was made to fail, then was caught.
