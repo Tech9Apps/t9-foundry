@@ -63,6 +63,9 @@ describe('records', () => {
       'action.claimed': { key: 'k', step: 'file-bug', target: 't' }, 'action.done': { key: 'k', id: '7', url: 'https://x', deduplicated: false }, 'action.failed': { key: 'k', code: 'HTTP_500', message: 'm' },
       'heal.begin': { branch: 'qa/heal-1', baseSha: 'abc' }, 'heal.end': { branch: 'qa/heal-1', outcome: 'kept' }, budget: { wallClockMs: 10, exceeded: 'wall clock' }, 'run.end': { exit: 1, complete: false, counts: { failed: 2 } },
       'lock.stolen': { scope: 'env:x', reason: 'it expired', previousRunId: 'old', previousPid: 9 },
+      'gate.allow': { action: 'fileBug', tier: 'auto', program: 'gh', op: 'issue create', commandHash: '0123456789abcdef' },
+      'gate.deny': { action: 'healTests', tier: 'propose', reason: 'TIER_PROPOSE', program: 'heal', commandHash: '0123456789abcdef' },
+      halt: { source: 'file', action: 'fileBug', program: 'gh' },
       warning: { message: 'the tracker search could not see everything' },
     };
     assert.deepEqual(Object.keys(sample).sort(), Object.keys(TYPES).sort(), 'the sample covers every type');

@@ -39,6 +39,15 @@
     },
     {
       "$ref": "#/definitions/lock_stolen"
+    },
+    {
+      "$ref": "#/definitions/gate_allow"
+    },
+    {
+      "$ref": "#/definitions/gate_deny"
+    },
+    {
+      "$ref": "#/definitions/halt"
     }
   ],
   "definitions": {
@@ -588,6 +597,153 @@
         },
         "previousPid": {
           "type": "number"
+        }
+      }
+    },
+    "gate_allow": {
+      "description": "The tier gate allowed a write because its tier is auto (Phase 4). Written to audit.jsonl before the write runs. Holds a hash of the command, never the command: a command can carry a secret.",
+      "type": "object",
+      "required": [
+        "v",
+        "ts",
+        "runId",
+        "type",
+        "action",
+        "tier",
+        "program",
+        "commandHash"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ts": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "gate.allow"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "true when the record was shrunk to fit the 8 KB line limit"
+        },
+        "action": {
+          "type": "string"
+        },
+        "tier": {
+          "type": "string"
+        },
+        "program": {
+          "type": "string"
+        },
+        "op": {
+          "type": "string"
+        },
+        "commandHash": {
+          "type": "string"
+        }
+      }
+    },
+    "gate_deny": {
+      "description": "The tier gate refused a command (Phase 4): its tier, a boundary or a fail-closed rule. Written to audit.jsonl. Holds a hash of the command, never the command.",
+      "type": "object",
+      "required": [
+        "v",
+        "ts",
+        "runId",
+        "type",
+        "action",
+        "reason",
+        "program",
+        "commandHash"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ts": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "gate.deny"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "true when the record was shrunk to fit the 8 KB line limit"
+        },
+        "action": {
+          "type": "string"
+        },
+        "tier": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "program": {
+          "type": "string"
+        },
+        "op": {
+          "type": "string"
+        },
+        "commandHash": {
+          "type": "string"
+        }
+      }
+    },
+    "halt": {
+      "description": "The kill switch stopped a write (Phase 4): QA_KILL=1 or a .qa-halt file. Written to audit.jsonl.",
+      "type": "object",
+      "required": [
+        "v",
+        "ts",
+        "runId",
+        "type",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ts": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "halt"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "true when the record was shrunk to fit the 8 KB line limit"
+        },
+        "source": {
+          "enum": [
+            "env",
+            "file"
+          ]
+        },
+        "action": {
+          "type": "string"
+        },
+        "program": {
+          "type": "string"
         }
       }
     }

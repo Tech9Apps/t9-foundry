@@ -56,6 +56,10 @@ const TYPES = {
   warning: { message: 'string' },
   'run.end': { exit: 'number', complete: 'boolean', counts: 'object?' },
   'lock.stolen': { scope: 'string', reason: 'string', previousRunId: 'string?', previousPid: 'number?' },
+  // Phase 4, the tier gate (hooks/lib/tier-guard.js), all in audit.jsonl. They hold a hash of the command and never the command, which can carry a secret.
+  'gate.allow': { action: 'string', tier: 'string', program: 'string', op: 'string?', commandHash: 'string' },
+  'gate.deny': { action: 'string', tier: 'string?', reason: 'string', program: 'string', op: 'string?', commandHash: 'string' },
+  halt: { source: ['env', 'file'], action: 'string?', program: 'string?' },
 };
 const ENVELOPE = { v: [VERSION], ts: 'string', runId: 'string', type: Object.keys(TYPES), truncated: 'boolean?' };
 // What a finished claim carries as its result: the same three fields action.done does.

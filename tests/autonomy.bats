@@ -16,3 +16,9 @@ teardown() {
   [ "$status" -eq 0 ]
   [[ "$output" =~ "# fail 0" ]]
 }
+
+@test "the tier gate's classifier and decision (what is a write, every spelling of one, what cannot be parsed, tiers, the inline boundary, the kill switch, fail closed, the audit record) pass their tests" {
+  run node_tests tier-guard.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}

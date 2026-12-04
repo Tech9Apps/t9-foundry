@@ -348,3 +348,51 @@ Written as the build goes, below the plan, which is left as it was.
   changes no behavior until slice 2.
 - Tests: `tests/autonomy/tiers.test.js` (run by `tests/autonomy.bats`), which holds the loader and the schema to the same vocabulary, and
   three cases in `tests/preflight.bats`.
+
+### Slice 2: the gate
+
+- `hooks/tier-guard.sh` is the PreToolUse hook, wired in `.claude/settings.json` after `prod-guard.sh`. `hooks/lib/tier-guard.js` is the one reader behind
+  it (`classifyCommand`, `decide`, `record`). The hook exits before reading anything unless `QA_AUTONOMOUS=1`.
+- **It needs no `jq`.** The design listed `jq` among the things whose absence denies; the reader parses the hook input itself, so `node` is the one
+  dependency, and without it the hook denies. A reader that crashes or prints nothing is a denial too.
+- **Classification parses words.** A small scanner handles quotes, escapes, separators, redirections (`2>&1` stays one word), `$(...)`, backticks and
+  `<(...)` (their text is classified too), `bash -c`, `eval`, and wrappers (`env`, `timeout`, `sudo`, `xargs`, `find -exec`, ...). A here-document, an
+  unterminated quote or bracket, a command or script named by a variable, and a shell reading commands from a pipe, a here-string or a file are
+  **denied**. `echo "gh issue create"` is one quoted word and not a write.
+- **Which commands write:** `cli.js create-test` and `link` (`postTests`), `create-bug` (`fileBug`), `comment` (see next), `post-tests.js` without a
+  `--dry-run` of its own, `report.js --slack` (`postResults`), `heal.js --apply` or `--enable` (`healTests`), and `gh issue create` (`fileBug`).
+  A harness script is found by a path that ends in its name (after normalising `..`), or by its bare name after a `cd`.
+- **`comment` needs both tiers.** `cli.js comment` and `gh issue comment` serve a results comment (`postResults`) and the `comment-existing` step
+  (`fileBug`), and a command cannot say which. The gate takes the stricter of the two, which can only err toward blocking.
+- **Never allowed at any tier:** `git push`, `gh pr create` and package publishers (`publish`: the push belongs to `publish-heal.js`, which pushes from
+  code and so is not seen by this hook), and writes no tier covers (`gh issue close`, `gh api` with a body or another method, `curl -d` or `-X POST`,
+  an unknown operation of our own tracker CLI): `NO_TIER`.
+- **How a run is told its tiers:** the config, tightened by `QA_TIERS` (`fileBug=off,healTests=propose`; a loosening denies everything) and
+  `QA_DRY_RUN=1`, both set by the launcher in slice 5. `QA_CONTEXT_MODE=inline` is the inline boundary (F6): every write is denied. `QA_RUN_ID` names the
+  run in the audit records (`gate` when absent).
+- **Kill switch:** `QA_KILL=1` or a `.qa-halt` file next to `qa-config.json` (any kind of file, checked on every command) denies every write and
+  leaves reads alone, so a run can wind down.
+- **Audit:** `gate.allow`, `gate.deny` and `halt` join the ledger's record types (and `schemas/ledger-record.schema.json`). They hold a hash of the
+  command and never the command, which can carry a token. An allowed write is recorded before it is allowed; if the record cannot be written the write is
+  denied.
+- **A lint on `settings.json`:** every `Bash(...)` allow rule is turned into a command and classified, and the set of rules that approve a write without
+  a prompt must equal the one the gate covers (today: `gh issue create *`).
+- **Found while testing:** the first scanner split `2>&1 gh issue create` at the `&`, so the command looked like `1` and passed. Redirections are now
+  kept whole, and the test for it fails if that change is undone.
+- **Not done here:** the allow-list for the headless session (slice 5), the proposal text a denial points to (slice 3), `publish-heal.js` (slice 4).
+- **Independent review, and what it changed.** A reviewer given only the code and this design tried to get a write past the first version, and found
+  eight families of gaps, all fixed with a test for each: (1) wrapper recursion was exponential (24 nested `env` words took 5 seconds, the hook's
+  timeout), so launcher starts are now tried flat, nesting is capped and a command costs at most 4000 steps, after which it is denied as too complex;
+  (2) the `git` subcommand could hide behind a redirection, a variable, a brace, `-calias.x=...`, `GIT_CONFIG_*` or `git config alias.*`; (3) `gh api` bodies
+  glued to `-f`/`-F` and a `-X` anywhere in the command; (4) `curl -d@f` style glued values, remote programs (`ssh`, `scp`, `rsync`, `aws`, `kubectl`,
+  `terraform`, ...) and publishers behind global flags; (5) unmodelled launchers (`builtin`, `trap`, `time -p`, `function`, `coproc`, `alias`, `env -S`,
+  `su -c`, `watch`, `script`, `flock`, `parallel`, `fish`, ...), fixed by inverting the model: the arguments of any program not known to be inert are looked at
+  as commands too, and so is every argument that is itself a command line; (6) harness scripts by case, without `.js`, behind `node --title x`,
+  `npx tsx`, `pnpm exec`, `bun`, `deno`, plus `smoke.js --yes` and `orchestrate.js --heal`; (7) shells, `source` and `node` reading a process
+  substitution, `/dev/stdin` or `-`; (8) the model editing `qa-config.json` (to raise a tier), `.qa-halt` (to lift the halt) or `.qa-ledger` (to erase the
+  audit), now refused for Bash mutators and redirections and for the Write, Edit, MultiEdit and NotebookEdit tools (the hook is wired on both matchers).
+- **Limits, stated so nobody leans on them.** The gate reads Bash text and file-tool paths. It does not see what a script or `node -e` / `python -c` does
+  inside a process it allowed, so the real boundary is the headless session's short allow-list (slice 5), with this gate behind it. A copy or symlink of a
+  harness script under another name (`ln -s scripts/tracker/cli.js x.js`) is not recognised. The protected-name rule is by name, so a rename of the
+  file first (`mv`, which is refused) is the only route. Whether the harness treats a hook that times out as blocking was not measured; the work cap
+  keeps the gate far inside its 5 seconds.
