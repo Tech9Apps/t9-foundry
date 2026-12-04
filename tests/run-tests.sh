@@ -62,6 +62,7 @@ bats \
   tests/results.bats \
   tests/triage.bats \
   tests/ledger.bats \
+  tests/autonomy.bats \
   tests/commands-adapter-drift.bats \
   tests/evals.bats \
   tests/layer5-guard.bats \

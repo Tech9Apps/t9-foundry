@@ -40,6 +40,11 @@
   "ledger": {
     "dir": ".qa-ledger"
   },
+  "autonomy": {
+    "actions": {
+      "fileBug": "auto"
+    }
+  },
   "testOutput": {
     "testPlansDir": "./test-plans",
     "testCasesDir": "./test-cases",

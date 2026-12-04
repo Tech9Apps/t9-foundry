@@ -231,6 +231,25 @@
         "cooldownMinutes": { "type": "integer", "minimum": 0, "maximum": 10080, "default": 0, "description": "A run for a ticket (--ticket) is refused (exit 4) if that ticket's last run ended less than this long ago. Needs the run ledger." }
       }
     },
+    "autonomy": {
+      "type": "object",
+      "description": "What an unattended run may do beyond the working tree (docs/phase-4-design.md, \"Tiers and configuration\"). One tier per action: off (never), propose (write what would be done to the ledger's proposals and wait for approval; nothing remote happens) or auto (do it, then audit it). An absent block, or an absent action, is propose: never auto, and never off by the accident of leaving it out. A command-line flag may tighten a tier and never loosen it. Optional.",
+      "additionalProperties": false,
+      "properties": {
+        "dryRun": { "type": "boolean", "default": false, "description": "Every auto behaves as propose for the run. The way to watch a new project without risking a write. The --dry-run flag can turn it on and never off." },
+        "actions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "draftTests": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Starting a model session that drafts manual or automated tests into the working tree. Nothing remote is written, so this is the least risky tier." },
+            "postTests": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Creating the drafted test cases on the ticket (post-tests.js without --dry-run, the tracker commands create-test and link), once each: the ledger's keys see to that." },
+            "postResults": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Posting the run summary to the ticket (the comment file, the tracker command comment) and to Slack (report.js --slack)." },
+            "fileBug": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Filing a bug, or commenting on the one already filed (create-bug, and the file-bug, file-regression and comment-existing steps of a triage plan), once per fingerprint. The gate also treats a bare `gh issue create` as this action in an unattended run." },
+            "healTests": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Applying a self-heal fix (needs triage.selfHeal.enabled) and publishing it: auto puts the fix on a local qa/heal-* branch, pushed and opened as a pull request by one script that refuses any other branch and any default branch." }
+          }
+        }
+      }
+    },
     "report": {
       "type": "object",
       "description": "Where a run summary may be sent (docs/phase-3-design.md, \"Reporting\"). Optional.",

@@ -171,3 +171,27 @@ go_config() {
   [[ "$output" =~ "run Jira projects interactively" ]]
   [[ ! "$output" =~ "Phase 1" ]]
 }
+
+@test "an autonomy block with valid tiers passes, and preflight says what each action will do" {
+  jq '.autonomy = {"actions":{"fileBug":"auto","healTests":"off"}}' "$(go_config)" > "$TEST_TMP/tiers.json"
+  run env QA_AUTONOMOUS=1 bash "$PREFLIGHT" --skip-network --config "$TEST_TMP/tiers.json"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "autonomy tiers: draftTests=propose postTests=propose postResults=propose fileBug=auto healTests=off" ]]
+}
+
+@test "NO-GO for a tier that is not off, propose or auto, an action that does not exist, or a dryRun that is not a boolean" {
+  for block in '{"actions":{"fileBug":"yes"}}' '{"actions":{"deploy":"auto"}}' '{"dryRun":"true"}' '{"colour":1}' '"auto"'; do
+    jq --argjson b "$block" '.autonomy = $b' "$(go_config)" > "$TEST_TMP/bad.json"
+    run env QA_AUTONOMOUS=1 bash "$PREFLIGHT" --skip-network --config "$TEST_TMP/bad.json"
+    echo "$block -> $status: $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "autonomy" ]]
+    [[ "$output" =~ "NO-GO" ]]
+  done
+}
+
+@test "a config with no autonomy block is as ready as it was: the block is optional" {
+  run env QA_AUTONOMOUS=1 bash "$PREFLIGHT" --skip-network --config "$(go_config)"
+  [ "$status" -eq 0 ]
+  [[ ! "$output" =~ "autonomy" ]]
+}

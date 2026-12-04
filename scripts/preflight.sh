@@ -123,6 +123,25 @@ else
   fi
 fi
 
+# ── Autonomy tiers ───────────────────────────────────────────────────────────
+# A block that names a tier outside off/propose/auto, or an action that does not exist, is a no-go: an unattended run must not guess what "yes" meant.
+# The block is optional, and a project without it runs every action as `propose` (docs/phase-4-design.md, "Tiers and configuration").
+if [ "$(jq -r 'has("autonomy")' "$CFG")" = "true" ]; then
+  if ! command -v node >/dev/null 2>&1 || [ ! -f "$REPO_ROOT/scripts/autonomy/lib/tiers.js" ]; then
+    warn "autonomy block not validated (node or scripts/autonomy/lib/tiers.js not found)" "install Node >= 22 so the tiers are checked before a run"
+  elif AUTONOMY_OUT=$(node -e '
+    const { autonomyConfig, ACTIONS } = require(process.argv[1]);
+    try {
+      const c = autonomyConfig({ configPath: process.argv[2], env: {} });
+      console.log(ACTIONS.map((a) => a + "=" + c.actions[a]).join(" ") + (c.dryRun ? " (dry run)" : ""));
+    } catch (e) { console.error(e.message); process.exit(1); }
+  ' "$REPO_ROOT/scripts/autonomy/lib/tiers.js" "$CFG" 2>&1); then
+    ok "autonomy tiers: $AUTONOMY_OUT"
+  else
+    fail "$AUTONOMY_OUT" "fix the autonomy block in qa-config.json (the tiers are off, propose, auto)"
+  fi
+fi
+
 # ── Ticket source credentials ────────────────────────────────────────────────
 TYPE=$(jq -r '.ticketSource.type // "none"' "$CFG")
 check_token() { # <default-env-var>

@@ -331,3 +331,20 @@ Closet config once slice 1 lands. The text is kept as asked.**
 ## What the build changed
 
 Written as the build goes, below the plan, which is left as it was.
+
+### Slice 1: config and resolver
+
+- `qa-config.schema.json` gains the optional `autonomy` block (`dryRun`, and `actions` with `draftTests`, `postTests`, `postResults`,
+  `fileBug`, `healTests`, each `off | propose | auto`, default `propose`). It is additive: no `schemaVersion`, and every existing config
+  stays valid.
+- `scripts/autonomy/lib/tiers.js` loads and validates the block (`autonomyConfig`), parses `--tier action=tier` flags
+  (`parseTierFlags`) and resolves each action (`resolve`): flag over config over the `propose` default, then dry-run. A flag that would
+  loosen a tier is a usage error, as the budget flags are. The result carries `configured`, `flagged`, `tier` and `effective` per action, so
+  the gate (slice 2) and the proposal writer (slice 3) can say what was asked and what was enforced. The kill switch, which beats all of
+  this, is the gate's and is not here.
+- `scripts/preflight.sh` validates the block when it is present: a tier outside the three, an unknown action or a non-boolean `dryRun` is a
+  NO-GO, and a valid block is printed so a run's log says what it was allowed to do.
+- `examples/qa-config.closet.json` carries `autonomy.actions.fileBug: "auto"` (decision 8). Nothing reads the block yet, so this
+  changes no behavior until slice 2.
+- Tests: `tests/autonomy/tiers.test.js` (run by `tests/autonomy.bats`), which holds the loader and the schema to the same vocabulary, and
+  three cases in `tests/preflight.bats`.
