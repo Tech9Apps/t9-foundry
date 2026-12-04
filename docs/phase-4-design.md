@@ -1,0 +1,333 @@
+# Phase 4 design: autonomy tiers and triggers
+
+Status: **planned, not built.** This document is the plan, written and reviewed *before* the code, so that anyone can see what was
+intended and compare it with what shipped. When the build changes the design, a "What the build changed" section is added at the
+bottom (as in [phase-3-design.md](./phase-3-design.md)); the plan above it is not rewritten.
+
+Parent plan: [v2-plan.md](./v2-plan.md), "Phase 4". Phases 0-3 are on `main`, and so are the pilot fixes made against `jgifford78/Closet`
+(Vitest recipe, evidence capture, list-lag notes, resume guard). Written 2026-12-03. The owner accepted every proposed default in the
+first draft of this PR as written on the same day ("take defaults"); they are recorded below as decisions, and the open questions at the
+end are marked answered. Code starts only after this merges and the owner says go.
+
+## Decisions already made
+
+| # | Decision | Answer |
+|---|---|---|
+| 1 | How v2 is documented | **One design doc per phase, merged to `main` before the phase's code.** This is that doc for Phase 4. Phase 5 follows the same path. |
+| 2 | Verification of the build | **Mocks only**, as in Phases 1-3: in-process `fetch` mocks, real child processes and signals, and a fake `claude` on `PATH` (the model-routing design's idea). The acceptance scenario runs in CI against mocks. |
+| 3 | Autonomy is configuration, enforced by a hook | Per-action tiers `off \| propose \| auto`, enforced by a PreToolUse hook, **not** by prompt wording ([v2-plan.md](./v2-plan.md), principle 3). |
+| 4 | Fail closed | An unattended run that cannot read its policy does nothing remote ([v2-plan.md](./v2-plan.md), principle 2; Phase 0's `enforce` mode is the precedent). |
+| 5 | v1 behavior is the default | New capability is off until opted into. An interactive session sees no change. |
+| 6 | Jira is out of the v2.0 autonomous run | Decided 2026-12-02: no Jira project to verify a REST adapter against. Jira stays on the Atlassian MCP, interactive only. |
+| 7 | Self-heal is in v2.0, off by default | Built in Phase 2. Phase 4 adds one thing to it: publishing the heal branch as a pull request (see "What each tier covers"). |
+| 8 | Pilot tier | `fileBug=auto` on the Closet sandbox only. The defaults shipped for real teams stay conservative and are set from the pilot's evidence. |
+| 9 | Config shape (accepted 2026-12-03) | An additive optional `autonomy` block, **no `schemaVersion`**. Absent means all `propose`. |
+| 10 | Gate scope (accepted 2026-12-03) | The tier gate is active only when `QA_AUTONOMOUS=1`. |
+| 11 | Who acts (accepted 2026-12-03) | Code acts (`act.js`), the model drafts text; pinned command prose is not edited. |
+| 12 | Loosening a tier (accepted 2026-12-03) | 10 autonomous runs in a row with zero unexpected denials, zero duplicates and zero reverted actions. |
+| 13 | Approval and heal publishing (accepted 2026-12-03) | Proposals are approved by CLI first. `healTests=auto` may push a `qa/heal-*` branch and open a pull request, only through `publish-heal.js`. |
+| 14 | `postResults` (accepted 2026-12-03) | One tier covering the ticket comment file and `--slack`. |
+| 15 | Triggers and delivery (accepted 2026-12-03) | GitHub Actions only; one PR for the phase, built as six commits. The Closet pilot config gains the `autonomy` block once slice 1 lands. |
+
+## Defaults (accepted 2026-12-03)
+
+Proposed in the first draft of this PR and accepted by the owner as written. The wording is unchanged so a reader can see what was
+proposed; decisions 9-15 above are the record.
+
+- **No `schemaVersion` field.** The parent plan says "schema v2, `schemaVersion: 2`". The schema has no version field today, the root
+  object accepts extra keys, and every block since v1 (`ledger`, `budget`, `report`, `triage`) arrived as an optional addition. An
+  optional `autonomy` block that means "all `propose`" when absent gives the same backward compatibility without introducing a number
+  that nothing reads. Say so if you want the field anyway.
+- **The gate is active only when `QA_AUTONOMOUS=1`.** The launcher sets it. An interactive session keeps today's permission prompts and
+  the human gates in the command prose. This is principle 5 made concrete, and it means the new hook cannot get in a person's way.
+- **Code acts, the model drafts.** An autonomous run does not execute `/file-bug` or `/post-tests` prose (those are hash-pinned safety policy,
+  written for a human at the keyboard). A new script, `scripts/autonomy/act.js`, executes the steps `plan.js` already produces, by calling
+  the adapters with ledger keys. A model is started only for text a person would otherwise write (a bug body, test cases). The hook is the
+  second line of defence for those model-driven calls, not the only one.
+- **Trigger hosting: GitHub Actions only** ([v2-plan.md](./v2-plan.md) decision 3, still open). GitHub Issues needs no relay (the native
+  `issues` event, filtered on a label). Other trackers need a webhook relay that sends `repository_dispatch`; Phase 4 documents the
+  payload and does not build the relay.
+- **One PR for the phase, built as six commits** a reviewer can read in order, each with its tests (the Phase 3 shape).
+- **Meaning of "N clean runs"** (decision 4 of the parent plan): a tier may be loosened one step when the last **10 autonomous runs in a
+  row** show zero tier-gate denials that were not expected, zero duplicate items, and zero actions a person later reverted (a proposal
+  rejected, a filed bug closed as invalid). The ledger records all three, so this is computed, not remembered.
+
+## What this phase is for
+
+v1 is a guarded assistant and Phases 1-3 made the pieces verifiable. What is still missing is the part that makes it *agentic*: something
+starts a run without a person, and the human gates that exist today as prose become policy.
+
+| Left open by | What closes it here |
+|---|---|
+| Phase 2: every external write is behind prose ("ask the user to approve") | per-action tiers, and a hook that denies a write the tier does not allow |
+| Phase 3: turn and cost budgets are recorded, not enforced | the launcher passes the caps to `claude -p` and records what the run used |
+| Phase 3: a file lock protects one machine | `concurrency:` groups in the workflow templates |
+| Phase 3: the ticket comment `report.js` writes is an input file nobody posts | a tier (`postResults`) decides whether code posts it |
+| Phase 0: `QA_AUTONOMOUS=1` only hardens the production guard | the launcher sets it and the tier gate keys off it too |
+| Plan finding F6: inline mode must never reach execution | the gate refuses execution and automated generation when the context was resolved inline |
+| No way to stop a run from outside | the kill switch |
+
+Not in this phase: exploratory testing, change-driven coverage, quarantine (Phase 5); the model router's model-in-the-loop eval (its own
+slice 4); a webhook relay service; headless Jira.
+
+## Tiers and configuration
+
+One new optional block in `qa-config.json`:
+
+```json
+"autonomy": {
+  "dryRun": false,
+  "actions": {
+    "draftTests":  "auto",
+    "postTests":   "propose",
+    "postResults": "auto",
+    "fileBug":     "propose",
+    "healTests":   "propose"
+  }
+}
+```
+
+- `off`: never. `propose`: write what would be done to `.qa-ledger/proposals/` and ask for approval; nothing remote happens.
+  `auto`: do it, then audit it.
+- **Absent block, or an absent action, means `propose`.** Never `auto`, never `off` by accident of omission. A value outside the three is a
+  schema error and, in an autonomous run, a refusal to start (preflight).
+- `dryRun: true` makes every `auto` behave as `propose` for that run. It is the way to watch a new project without risking a write.
+- **Flags and the environment can tighten and never loosen**, as with the Phase 3 `budget` flags: `--tier fileBug=off` is accepted,
+  `--tier fileBug=auto` over a `propose` config is a usage error.
+- **Resolution order:** flag (tighten only) over config over the `propose` default; then `dryRun`; then the kill switch (below), which beats
+  everything.
+- `QA_AUTONOMOUS=1` already forces `productionProtection.mode` to `enforce`. The tier gate adds nothing to that; it asks a different
+  question ("may this action write?") from the production guard ("does this touch production?"). A command must pass both.
+
+### What each tier covers
+
+| Action | The writes it governs | `auto` means |
+|---|---|---|
+| `draftTests` | starting a model session that generates manual or automated tests into the working tree | the launcher may start it. Nothing remote is written, so this is the least risky tier. |
+| `postTests` | `post-tests.js` without `--dry-run`; `cli.js create-test`, `link` | test cases are created on the ticket, idempotently (ledger keys, Phase 3) |
+| `postResults` | `cli.js comment`; posting the `report.js` comment file; `report.js --slack` | the run summary is posted to the ticket and Slack |
+| `fileBug` | `cli.js create-bug`; the `file-bug`, `file-regression` and `comment-existing` steps of `plan.json` | bugs are filed or commented on, once per fingerprint |
+| `healTests` | `heal.js` applying a fix (Phase 2, needs `triage.selfHeal.enabled`) and, new here, publishing the result | the fix lands on a local `qa/heal-*` branch, which is pushed and opened as a pull request |
+
+Two things in that table are deliberately narrow:
+
+- **A heal is never pushed to a default branch, and never by raw `git push`.** Publishing goes through one script
+  (`scripts/autonomy/publish-heal.js`) that refuses any ref outside `refs/heads/qa/` and any base branch that is the repository's default.
+  The gate allows `git push` and `gh pr create` **only** when they come from that script's own process, and denies them everywhere else.
+  The Phase 2 promise "it has no code path that pushes" is therefore replaced by a narrower one ("one code path pushes, to one kind of branch,
+  behind one tier"), and the design says so rather than quietly relaxing it.
+- **`gh issue create` is covered too.** `settings.json` allows `Bash(gh issue create *)` today, which is a tracker write with no prompt. In an
+  autonomous run the gate treats it as `fileBug`; in an interactive run nothing changes.
+
+## The tier gate
+
+A new PreToolUse hook, `hooks/tier-guard.sh`, beside `prod-guard.sh` and built the same way (stderr is the reason, exit 2 blocks, paths from
+`$CLAUDE_PROJECT_DIR`, one shared reader in `hooks/lib/tier-guard.js` so the shell and the tests use one implementation).
+
+1. If `QA_AUTONOMOUS` is not `1`: exit 0 without reading anything (interactive behavior unchanged).
+2. **Kill switch first** (below).
+3. Read the command out of the hook input. Classify it into an action (`postTests`, `fileBug`, ...) or `none` (a read, a local test run).
+   Classification is by parsing the command into words, not by regex over the raw string, so `echo "gh issue create"` is not a write and
+   `gh   issue create` with extra spaces is. A command the classifier cannot parse **in an autonomous run is denied**, not guessed at.
+4. `none` -> allow. Otherwise resolve the tier. `auto` -> allow and append a `gate.allow` record to `audit.jsonl`. `propose` or `off` ->
+   deny with a reason that names the tier and, for `propose`, says the plan has been or will be written to `.qa-ledger/proposals/` and
+   that this command is not to be retried.
+5. **Fail closed:** missing or unreadable config, unreadable ledger directory (the audit record could not be written), `jq` or `node` absent,
+   or an unknown action -> deny, in an autonomous run, with the reason.
+
+The gate decides only. It does not write proposals (a hook that writes files is a hook with side effects to review); proposals are written
+by code from `plan.json` (next section).
+
+**Inline-mode boundary (F6).** `Manual-test-generator` inline mode resolves a Jira key and a codebase path without a `qa-config.json`, on purpose,
+so it has no production patterns. In an autonomous run a missing config is already a refusal (Phase 0). The gate adds the second half: the
+launcher records how the context was resolved, and if it was inline the gate denies every action except `draftTests` for **manual** tests,
+whatever the config says. A bats test starts an inline context and tries each action.
+
+**What the gate cannot do**, stated now so nobody leans on it: it sees Bash commands (and, if added, a tool name list). It does not see what
+a script does *inside* a process it has allowed. That is why the writes sit behind a small number of scripts with their own checks (ledger
+keys, adapter contract, `publish-heal.js`), and why the allowlist for the headless model session is explicit and short, not
+`--dangerously-skip-permissions`.
+
+## Proposals
+
+When an action's tier is `propose`, `scripts/autonomy/propose.js --plan plan.json` writes one file per pending action to
+`.qa-ledger/proposals/<runId>/<n>.json`: the action, the exact adapter input that would be sent, the evidence, the idempotency key it will
+use, and a `status` (`pending`, `approved`, `rejected`, `expired`).
+
+- **Approval** is a person running `node scripts/autonomy/approve.js <runId> <n>` (or the same via a ticket or pull request comment command,
+  see open question 3). Approval does not skip the gate: it executes the stored input through the same adapter with the **same key**, under a
+  one-shot `approval` token the gate recognises, so an approved proposal runs exactly once and a replay finds the key complete.
+- A proposal expires (default 7 days) so a stale plan is not executed against a ticket that has moved on; `approve.js` re-checks that the
+  ticket and fingerprint still match before it acts.
+- The ledger stays advisory: a forged proposal file cannot make a write happen, because `approve.js` re-derives the action from the plan's
+  hash recorded in `audit.jsonl` and refuses a proposal whose hash does not match ("the ledger never grants permission", Phase 3).
+
+## Kill switch
+
+Any one of these halts autonomous work:
+
+- `QA_KILL=1` in the environment of a *new* run.
+- A `.qa-halt` file next to `qa-config.json`. The gate checks for it on **every** command, so it stops a run already in flight: writes
+  are denied, and the launcher ends the run with the `halted` exit code at the next step boundary.
+- A repository variable `QA_HALT=1`, read by the workflow templates as the first step (`${{ vars.QA_HALT }}`; no token or API call needed).
+  It stops new jobs. It cannot reach a job already running on a runner, which is why the file exists; cancelling the run in the Actions UI
+  is the remaining lever and is documented in the runbook.
+
+A halt writes a `halt` record to the audit log. Clearing the switch does not resume a halted run; the next trigger starts a fresh one.
+
+## The launcher
+
+`scripts/run-autonomous.sh <ticket|nightly|pr> <id>` (bash 3.2 compatible, a thin wrapper like `preflight.sh`; the logic lives in
+`scripts/autonomy/launch.js` so it is testable). In order:
+
+1. Export `QA_AUTONOMOUS=1`. Resolve the project's `qa-config.json`. Check the kill switch.
+2. `scripts/preflight.sh` (Phase 0), extended to validate the `autonomy` block, check that the ledger directory is writable, and confirm the
+   hooks are wired (see the `--bare` note below).
+3. `ledger budget-check` (Phase 3): lock, cooldown and the limits. Exit 4 means "may not start" and becomes the launcher's refused code.
+4. Run the **code** stages: `orchestrate.js` (run, re-run, classify, plan). **A green run, or one whose failures are all report-only, starts
+   no model.** This is the model-routing design's first lever and the launcher is where it is realised.
+5. Execute the plan: `act.js` for the steps whose tier is `auto`, `propose.js` for the rest. A model session (`claude -p`) is started only
+   for a stage that needs prose, with the cap and allowlist below.
+6. `report.js` (Phase 3) for the summary; `ledger budget-record` with what the model sessions reported.
+
+**Every model session** is `claude -p --output-format json --max-budget-usd <b> --allowedTools <explicit list>`, run from the harness root so
+the project hooks load. Findings from reading the installed CLI (2.1.294):
+
+- `--max-budget-usd` is documented and is the **hard cap**.
+- `--max-turns` is present in the binary but **not listed in `claude --help`**. Slice 4 verifies that it works before the launcher passes
+  it; if it does not, the cost cap, the wall-clock deadline (Phase 3) and the explicit allowlist are the caps, and `budget.maxTurns` is
+  recorded but not enforced, with the summary saying so ("not measured", Phase 3's wording).
+- **`--bare` skips hooks.** The launcher must never pass it, or the tier gate and the production guard silently vanish. Preflight checks the
+  hook wiring, and a test asserts the launcher's command line contains no `--bare` and no permission-bypass flag.
+- The allowlist names the adapter and script commands a stage needs and nothing else; the gate still decides each external write.
+
+**Exit codes** (proposed; mirrors the ledger's `4` for "may not start"):
+
+| Code | Meaning |
+|---|---|
+| 0 | the run finished and the suite passed (or nothing needed doing) |
+| 1 | the run finished and tests failed (triaged, acted on or proposed per tier) |
+| 2 | harness error: bad config, preflight failed, an unexpected crash |
+| 3 | halted by the kill switch |
+| 4 | refused to start: lock held or cooldown (from `budget-check`) |
+| 5 | stopped by a budget (wall clock, cost, turns), with `complete: false` |
+
+## Triggers and CI templates
+
+`templates/ci/` gains three workflows, installed by an extended `/setup-ci`. All keep secrets as **names of environment variables**, never
+values, and all start by checking the `QA_HALT` variable.
+
+| Template | Trigger | Notes |
+|---|---|---|
+| `qa-on-ticket.yml` | GitHub `issues` event labelled `ready-for-qa`; or `repository_dispatch` for other trackers | one `concurrency:` group per ticket, no cancel-in-progress |
+| `qa-nightly.yml` | `schedule` | one group per environment; `report.slack` failure-only by default |
+| `qa-on-pr.yml` | `pull_request` | **never `pull_request_target`**; a fork's pull request gets no secrets and therefore runs read-only |
+
+- **`concurrency:` groups are the cross-runner lock.** The Phase 3 file lock covers one machine; two runners do not share `.qa-ledger/`.
+  The ledger is persisted between runs with the Actions cache or an artifact (Phase 3 said the Phase 4 templates would do this).
+- **Untrusted text.** A ticket body, an issue label, a branch name and a `repository_dispatch` payload are attacker-influenced. The templates pass
+  them as environment variables and files, never by interpolating `${{ ... }}` into a `run:` line, and a test greps the templates for the
+  forbidden shapes. A model session that reads ticket text can be told to do harmful things; the tier gate, the explicit allowlist and the
+  adapter contract are what limit what it can do, and the design assumes that text *will* try.
+- The tracker token a workflow uses should be scoped to the sandbox project (the Closet token is Issues read/write on one repository);
+  `docs/autonomy.md` says so.
+
+## Interactions with what is already built
+
+- **Pinned prose is not edited.** `/run-and-triage`, `/file-bug`, `QA-run-orchestrator` and the triage rubric are hash-pinned; the design
+  adds code beside them rather than loosening their wording. If the build finds a pinned line must change, the PR says so and the pins
+  are re-written only after the diff is read (the Phase 3 and evidence-capture precedent).
+- **Model routing** ([model-routing-design.md](./model-routing-design.md)): the launcher is the place its router runs. Phase 4's launcher
+  ships first with the agents' current model settings and a hook point (`launch.js` asks a `chooseModel(stage)` function, default "the
+  agent's own"). Router slice 3 then plugs in. Neither blocks the other.
+- **Ledger:** gains record types `gate.allow`, `gate.deny`, `proposal`, `approval`, `halt`, all appended to `audit.jsonl`; the record
+  schema gets the new types in the same commit, and `report.js` gets an "Autonomy" section (what was acted on, what was proposed, what
+  was denied and why).
+- **Resume guard (Phase 3 follow-up):** autonomous retries after an unknown outcome use it unchanged; `act.js` goes through `once.js` like
+  every other writer.
+
+## Build plan
+
+One PR for the phase (as `v2-plan.md` says), built as six commits, each with its tests, each reviewed at the depth its risk earns
+([CLAUDE.md](../CLAUDE.md), "delegation and models"): the gate and the publish script are the high-risk slices.
+
+1. **Config and resolver.** `autonomy` block in the schema, `scripts/autonomy/lib/tiers.js` (resolve with tighten-only flags, `dryRun`),
+   preflight validation, the example config. No behavior change yet.
+2. **The gate.** `hooks/tier-guard.sh`, `hooks/lib/tier-guard.js` (command classifier), the kill switch, the inline-mode boundary,
+   `settings.json` wiring, the settings lint, new audit record types.
+3. **Proposals and approval.** `propose.js`, `approve.js`, expiry, plan-hash binding.
+4. **`act.js` and `publish-heal.js`.** Execute `auto` steps through the adapters with ledger keys; the one narrow push path.
+5. **The launcher.** `run-autonomous.sh`, `launch.js`, exit codes, budget wiring, the `--max-turns` check, the fake-`claude` test double.
+6. **CI templates and docs.** `templates/ci/*`, the `/setup-ci` extension, `docs/autonomy.md` (tier model, kill switch, runbook),
+   `docs/prod-safety.md` (enforce mode and the gate), README "Autonomous mode", `CLAUDE.md` Architecture, `/init` and `/reconfigure`
+   learning the block, and the **acceptance scenario** as a CI job.
+
+## Verification
+
+Exit criteria from the parent plan, and how each is shown (all against mocks and a fake `claude`):
+
+| Criterion | Test |
+|---|---|
+| With every tier `off` the autonomous run can only read | run the launcher against mock trackers with all five tiers `off`; the mock records zero write calls; the gate denied each attempt a scripted fake model makes |
+| `propose` produces a proposal and writes nothing remote | same, tiers `propose`; proposal files exist with the exact adapter input; zero write calls |
+| `auto` writes and logs | tiers `auto`; one write per fingerprint; a `gate.allow` and an adapter record per write in `audit.jsonl`; a second run adds none |
+| The kill switch halts a run mid-flight | start a run, create `.qa-halt` between two steps; the next write is denied and the run exits 3 |
+| The acceptance scenario runs green in CI | the scenario from [v2-plan.md](./v2-plan.md): ticket enters Ready for QA, tests generated and posted, suite runs, a seeded product bug is classified, deduplicated and filed, a seeded stale selector is fixed on a branch with a pull request, results posted to the ticket and Slack, flipping the kill switch halts the next run |
+
+Plus what the design promises specifically:
+
+- the gate's classifier: every spelling in a table of write commands (extra spaces, `env X=1 cmd`, a command after `&&`, `$(...)`, quoted
+  arguments, a path-qualified binary) classifies as a write; every read and local test command classifies as `none`; an unparseable command is
+  denied in an autonomous run and allowed in an interactive one;
+- fail-closed: missing config, invalid JSON, unwritable audit log, no `jq`, no `node` each deny with a reason (each its own test);
+- a flag can tighten a tier and never loosen it; an absent block resolves to `propose`; `dryRun` turns `auto` into `propose`;
+- the gate is a no-op when `QA_AUTONOMOUS` is unset, and the interactive prompts and allow rules are untouched (`settings-lint.bats`);
+- `publish-heal.js` refuses a ref outside `refs/heads/qa/`, a default-branch base, a symlinked or `..` ref, and a branch name that is
+  shell-unsafe (Phase 2's `x$(...)` finding); the gate denies `git push` and `gh pr create` from any other process;
+- an approved proposal runs once, a replay does not, a tampered proposal (changed input or plan hash) is refused, an expired one is refused;
+- the launcher's command line has no `--bare` and no permission-bypass flag; hooks are loaded in a launched session (the fake `claude`
+  runs a PreToolUse probe);
+- a green run and a report-only run start no model session (the fake `claude` is never invoked);
+- the templates contain no `pull_request_target`, no `${{ }}` inside a `run:` line from event data, and each starts with the halt check;
+- the pinned-prose check still passes with no re-pin, or the PR names each re-pin and why.
+
+Fault injection uses real child processes and real signals, as in Phase 3. **Nothing here is verified against a real tracker or a live
+model.** Before any `auto` tier is turned on for real, someone with the token runs `scripts/tracker/smoke.js` against the sandbox tracker.
+Only GitHub has been through it so far, and only partly (see the [verification table](./tracker-adapters.md#verification-status));
+the other four trackers are mock-verified only, so an `auto` tier on them is a decision to take with that in view.
+
+## Limits (documented now, not fixed)
+
+- **The gate sees commands, not intent.** It cannot tell that an allowed script is being misused; the scripts' own checks and the
+  explicit allowlist carry that load.
+- **A halt cannot reach into a running runner by variable.** The file switch does; the repository variable only stops new jobs.
+- **`--max-turns` may not be enforceable** (see "The launcher"); the cost cap and wall clock are.
+- **Locks are per machine; `concurrency:` groups are per workflow.** Two different workflows hitting one environment are not excluded
+  unless they share a group name.
+- **List lag still exists** on every tracker; only GitHub's is measured (about 8 s). The resume guard is the mitigation, not a cure.
+- **Prompt injection through ticket text is reduced, not eliminated.** The design limits what an injected instruction can *do*; it does not
+  claim the model cannot be influenced.
+- **Phase 4's PR publishing narrows a Phase 2 promise** (see "What each tier covers"). That is a decision to confirm, not a detail.
+- **Not verified against real services or a live model**, by decision 2.
+
+## Open questions for review
+
+**All answered 2026-12-03 ("take defaults"): each question was taken as its proposed answer, recorded as decisions 9-15. Questions 5 and 7 did
+not carry an explicit "(proposed)" marker in the first draft; they were read as: one `postResults` tier covering both, and yes to the
+Closet config once slice 1 lands. The text is kept as asked.**
+
+1. Drop `schemaVersion` in favour of an additive optional block (proposed), or keep the parent plan's `schemaVersion: 2`?
+2. Is "10 clean autonomous runs in a row, zero unexpected denials, zero duplicates, zero reverted actions" the right bar to loosen a tier?
+3. How should a proposal be approved: the CLI only (proposed for the first cut), or also a command in a ticket or pull request comment
+   (which needs a listener and an identity check)?
+4. May `healTests=auto` push a `qa/heal-*` branch and open a pull request through `publish-heal.js` (proposed), or should publishing stay
+   a human step in v2.0, with `auto` meaning only "the fix is applied on a local branch"?
+5. Should `postResults` cover posting the `report.js` comment file, `--slack`, or both, and should they be separate tiers?
+6. Trigger hosting: GitHub Actions only, with the native `issues` event for GitHub and a documented dispatch payload for the rest
+   (proposed)?
+7. Should the Closet pilot config gain the `autonomy` block, with `fileBug=auto`, as soon as slice 1 lands, so the pilot can run the
+   acceptance scenario's live half?
+
+## What the build changed
+
+Written as the build goes, below the plan, which is left as it was.
