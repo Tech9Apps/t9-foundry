@@ -48,6 +48,12 @@
     },
     {
       "$ref": "#/definitions/halt"
+    },
+    {
+      "$ref": "#/definitions/proposal"
+    },
+    {
+      "$ref": "#/definitions/approval"
     }
   ],
   "definitions": {
@@ -743,6 +749,116 @@
           "type": "string"
         },
         "program": {
+          "type": "string"
+        }
+      }
+    },
+    "proposal": {
+      "description": "propose.js recorded a proposal for a person to approve (Phase 4). Written to audit.jsonl. Holds hashes, never the drafted text.",
+      "type": "object",
+      "required": [
+        "v",
+        "ts",
+        "runId",
+        "type",
+        "n",
+        "op",
+        "key",
+        "planHash",
+        "expiresAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ts": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "proposal"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "true when the record was shrunk to fit the 8 KB line limit"
+        },
+        "n": {
+          "type": "number"
+        },
+        "op": {
+          "enum": [
+            "create-bug",
+            "comment"
+          ]
+        },
+        "key": {
+          "type": "string"
+        },
+        "planHash": {
+          "type": "string"
+        },
+        "inputHash": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        }
+      }
+    },
+    "approval": {
+      "description": "A person approved, rejected or let expire a proposal (Phase 4). Written to audit.jsonl by approve.js.",
+      "type": "object",
+      "required": [
+        "v",
+        "ts",
+        "runId",
+        "type",
+        "n",
+        "decision",
+        "key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ts": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "approval"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "true when the record was shrunk to fit the 8 KB line limit"
+        },
+        "n": {
+          "type": "number"
+        },
+        "decision": {
+          "enum": [
+            "approved",
+            "rejected",
+            "expired"
+          ]
+        },
+        "key": {
+          "type": "string"
+        },
+        "inputHash": {
+          "type": "string"
+        },
+        "by": {
           "type": "string"
         }
       }

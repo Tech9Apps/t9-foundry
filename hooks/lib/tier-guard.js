@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { ACTIONS, TIERS, autonomyConfig, parseTierFlags, resolve, looseness } = require('../../scripts/autonomy/lib/tiers');
+const { ledgerConfig } = require('../../scripts/ledger/lib/config');
 
 const MAX_DEPTH = 6;
 const MAX_COMMAND_BYTES = 256 * 1024;
@@ -126,6 +127,9 @@ function scan(input) {
     } else if (c === '&' && ((cur !== null && /[<>]$/.test(cur)) || next === '>')) {
       add(c); // `2>&1`, `>&2` and `&>file` are redirections: splitting there would make the redirection's target the command
       i += 1;
+    } else if (c === '|' && cur !== null && /\d*>$/.test(cur)) {
+      add(c); // `>|file` forces a write over a file: it is a redirection, not a pipe
+      i += 1;
     } else if (c === '\n' || c === ';' || c === '&' || c === '|' || c === '(' || c === ')') {
       endSegment();
       i += 1;
@@ -148,6 +152,7 @@ const SCRIPTS = [
   { id: 'heal', suffix: 'scripts/triage/heal.js', base: 'heal.js' },
   { id: 'smoke', suffix: 'scripts/tracker/smoke.js', base: 'smoke.js' },
   { id: 'orchestrate', suffix: 'scripts/triage/orchestrate.js', base: 'orchestrate.js' },
+  { id: 'approve', suffix: 'scripts/autonomy/approve.js', base: 'approve.js' },
 ];
 const TRACKER_VALUE_FLAGS = new Set(['--input', '--input-file', '--source', '--config', '--base-url', '--timeout-ms', '--context-file', '--ledger-dir', '--run-id']);
 const POST_TESTS_VALUE_FLAGS = new Set(['--parent', '--cases', '--keys-file', '--only', '--ledger-dir', '--run-id', '--source', '--config', '--base-url', '--timeout-ms']);
@@ -207,6 +212,8 @@ const finding = (actions, program, op, extra = {}) => ({ actions, program, op, .
 
 function classifyScript(script, args, out) {
   const known = (actions, op) => out.push(finding(actions, script.id, op));
+  // An approval is a person's decision about a proposal. A model that could run it would be approving its own proposals, so no tier allows it, not even `auto`.
+  if (script.id === 'approve') { out.push(finding([], script.id, 'approve', { deny: 'approval' })); return; }
   if (script.id === 'tracker-cli') {
     const op = positionals(args, TRACKER_VALUE_FLAGS)[0];
     if (op === undefined || op === 'fetch' || op === 'search') return;
@@ -349,13 +356,16 @@ const NODE_INLINE_FLAGS = new Set(['-e', '--eval', '-p', '--print']);
 const NODE_INFO_FLAGS = new Set(['-v', '--version', '-h', '--help', '--v8-options', '--completion-bash']);
 // Node takes many flags with values (--title x, -r f, --import f), so the script is any word that is one of ours, not "the first word that is not a flag".
 function classifyNode(program, rest, out, lenient) {
-  if (rest.some((a) => NODE_INLINE_FLAGS.has(a))) return; // inline code: opaque to this gate, and so is any script a process runs
-  if (rest.some((a) => NODE_INFO_FLAGS.has(a))) return;
-  for (let i = 0; i < rest.length; i += 1) {
-    const script = rest[i].startsWith('-') ? null : scriptFor(rest[i]);
-    if (script) { classifyScript(script, rest.slice(i + 1), out); return; }
-  }
+  // Node's own flags (-e, -p, --help) are the ones BEFORE the script: after it they are the script's arguments. `node scripts/tracker/cli.js create-bug -h` is a write.
+  let at = -1;
+  let script = null;
+  for (let i = 0; i < rest.length && !script; i += 1) { script = rest[i].startsWith('-') ? null : scriptFor(rest[i]); if (script) at = i; }
+  const before = at === -1 ? rest : rest.slice(0, at);
+  if (before.some((a) => NODE_INLINE_FLAGS.has(a))) return; // inline code: opaque to this gate, and so is any script a process runs
+  if (before.some((a) => NODE_INFO_FLAGS.has(a))) return;
+  if (script) { classifyScript(script, rest.slice(at + 1), out); return; }
   const pos = rest.filter((a) => !a.startsWith('-') || a === '-');
+  if (!lenient && pos.some((a) => GLOB.test(a))) { out.push(finding([], program, 'script', { deny: 'unresolved' })); return; } // `node scripts/autonomy/appro?e.js`: the name is a pattern, so what runs cannot be read
   if (pos.some((a) => a === '-' || STDIN_SCRIPT.test(a))) { out.push(finding([], program, 'stdin', { deny: 'stdin-shell' })); return; }
   if (!lenient && pos.some((a) => isDynamic(normalizeProject(a)))) { out.push(finding([], program, 'script', { deny: 'unresolved' })); return; }
   if (!pos.length && !rest.some((a) => a.startsWith('--env-file'))) out.push(finding([], program, 'stdin', { deny: 'stdin-shell' })); // `node` alone, or `node < f`, runs code the gate did not see
@@ -377,17 +387,79 @@ function stripRedirects(words) {
 // Names the model must never be the one to change: the tiers, the kill switch, the ledger. A command that would write to one is refused, whatever its tier.
 const PROTECTED = new Set(['qa-config.json', '.qa-halt', '.qa-ledger']);
 const MUTATORS = new Set(['rm', 'mv', 'cp', 'ln', 'tee', 'truncate', 'dd', 'chmod', 'chown', 'touch', 'install', 'shred', 'unlink', 'rmdir', 'sed', 'perl', 'ed', 'ex', 'vi', 'vim', 'nano', 'sponge', 'rsync', 'patch']);
-// Any part of the path: `.qa-ledger/runs/x` is inside the ledger.
-const isProtectedPath = (w) => normalizePath(String(w)).split('/').some((seg) => PROTECTED.has(seg));
-function touchesProtected(program, original) {
-  // a redirection into one: `> qa-config.json`, `>>.qa-halt`, `2>.qa-ledger/x`
-  for (let i = 0; i < original.length; i += 1) {
-    const m = /^\d*>>?(.*)$/.exec(original[i]);
-    if (!m) continue;
-    const target = m[1] !== '' ? m[1] : original[i + 1];
-    if (target !== undefined && isProtectedPath(target)) return true;
+// Any part of the path: `.qa-ledger/runs/x` is inside the ledger. A project may keep its ledger somewhere else (`ledger.dir` in qa-config.json): that folder is the
+// ledger too, and it holds the audit log an approval is checked against, so it is protected by where it is, not by what it is called (resolved against the working
+// directory, through symlinks, and without regard to case: macOS ignores it). The harness's own gate code and settings are protected too: a model that could edit
+// approve.js or this hook would not need to get past them. `guard` is what the current decision was told about the project; decide() and decideFile() set it first.
+const HARNESS = /(^|\/)(scripts\/autonomy|\.claude\/settings(\.local)?\.json|hooks\/tier-guard\.sh|hooks\/lib\/tier-guard\.js)(\/|$)/;
+const guard = { dirs: [], cwd: process.cwd() };
+const lower = (p) => p.toLowerCase();
+const isInside = (abs, dir) => abs === dir || abs.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+// The path with its symlinks resolved as far as it exists (a file that is not there yet is judged by the folder it would be in).
+function realish(abs) {
+  const tail = [];
+  let head = abs;
+  for (;;) {
+    try { return path.join(fs.realpathSync(head), ...tail.reverse()); } catch {
+      const up = path.dirname(head);
+      if (up === head) return abs;
+      tail.push(path.basename(head));
+      head = up;
+    }
   }
-  return MUTATORS.has(program) && original.some(isProtectedPath);
+}
+function setGuard({ configFile, cwd }) {
+  guard.cwd = cwd || process.cwd();
+  guard.dirs = [];
+  sawCd = false;
+  if (!configFile) return;
+  try {
+    const { dir } = ledgerConfig({ configPath: configFile, env: {} });
+    if (!dir) return;
+    const abs = path.resolve(dir);
+    // a ledger.dir that is the project or something above it would make every write in the project a denial: it is not a folder to protect
+    if (isInside(path.resolve(guard.cwd), abs) || isInside(path.dirname(path.resolve(configFile)), abs)) return;
+    guard.dirs.push(lower(abs), lower(realish(abs)));
+  } catch { /* an unreadable config has no ledger block: the default names still protect */ }
+}
+function isProtectedPath(w, { harness = true } = {}) {
+  const text = String(w).replace(/\$\{?PWD\}?/g, guard.cwd); // $PWD is the one variable whose value is known
+  const norm = lower(normalizePath(text));
+  if (norm.split('/').some((seg) => PROTECTED.has(seg)) || (harness && HARNESS.test(norm))) return true;
+  if (isDynamic(text)) return false;
+  const abs = path.resolve(guard.cwd, text.replace(/^~(?=\/|$)/, process.env.HOME || '~'));
+  if (harness && HARNESS.test(lower(abs.split(path.sep).join('/')))) return true;
+  if (!guard.dirs.length) return false;
+  const candidates = [lower(abs), lower(realish(abs))];
+  return guard.dirs.some((d) => candidates.some((c) => isInside(c, d)));
+}
+const FIND_WRITES = new Set(['-fprint', '-fprint0', '-fprintf', '-fls']); // find actions that write a file; -delete removes what it finds; -exec and -ok run a command, which is classified as one
+const NOT_PATHS = new Set(['sed', 'perl', 'ed', 'ex', 'vi', 'vim', 'nano', 'patch']); // their arguments are scripts, not only paths: judged by what they name, not by how they are spelled
+const GLOB = /[*?[\]{}]/;
+let sawCd = false; // a `cd` earlier in this command: a relative path after it is no longer relative to where the gate looked
+// false, 'protected' (it names one), or 'unresolved-path' (a command that changes files was given a path this gate cannot check).
+function touchesProtected(program, original) {
+  // a redirection into one: `> qa-config.json`, `>>.qa-halt`, `2>.qa-ledger/x`, `&>f`, `>|f`, `<>f`
+  for (let i = 0; i < original.length; i += 1) {
+    const m = /^(\d*|&)(>\||>>?|<>)(.*)$/.exec(original[i]); // `>|` before `>`: the first alternative that matches wins
+    if (!m) continue;
+    const target = m[3] !== '' ? m[3] : original[i + 1];
+    if (target !== undefined && isProtectedPath(target)) return 'protected';
+  }
+  const args = original.slice(1);
+  if (program === 'cd' || program === 'pushd' || program === 'chdir') { sawCd = true; return args.some((a) => isProtectedPath(a, { harness: false })) ? 'protected' : false; } // going INTO the harness's folder is harmless; its files are what is protected
+  const find = program === 'find' && original.some((a) => a === '-delete' || FIND_WRITES.has(a));
+  const mutator = MUTATORS.has(program) || find;
+  if (!mutator) return false;
+  // `dd of=PATH` and `KEY=value` words: the value is what is named
+  const named = args.flatMap((a) => (/^[A-Za-z_][A-Za-z0-9_-]*=/.test(a) ? [a, a.slice(a.indexOf('=') + 1)] : [a]));
+  if (named.some(isProtectedPath) || args.some((a) => { const sc = scriptFor(a); return sc && sc.strong; })) return 'protected'; // a harness script copied or moved is one under a name this gate does not know
+  if (find) return original.includes('-delete') ? 'unresolved-path' : false; // what -delete removes is whatever the expression matches, from wherever it starts
+  if (NOT_PATHS.has(program)) return false;
+  const places = args.filter((a) => !a.startsWith('-'));
+  const expanded = (a) => a.replace(/\$\{?PWD\}?/g, '.');
+  if (places.some((a) => isDynamic(normalizeProject(expanded(a))) || GLOB.test(a) || (sawCd && normalizePath(a).split('/').includes('..')))) return 'unresolved-path';
+  return false;
 }
 
 function classifyWords(words, out, depth, lenient = false, flat = false) {
@@ -402,7 +474,8 @@ function classifyWords(words, out, depth, lenient = false, flat = false) {
   if (script && /\.js$/i.test(cmd)) { classifyScript(script, rest, out); return; } // a script run directly (it carries a shebang)
   if (isDynamic(cmd)) { if (!lenient) out.push(finding([], 'command', 'name', { deny: 'unresolved' })); return; }
   const program = path.posix.basename(cmd);
-  if (touchesProtected(program, w)) { out.push(finding([], program, 'protected', { deny: 'protected' })); return; }
+  const touched = touchesProtected(program, w);
+  if (touched) { out.push(finding([], program, touched === 'protected' ? 'protected' : 'path', { deny: touched })); return; }
   if (SHELLS.has(program)) classifyShell(program, rest, out, depth);
   else if (program === 'eval') walk(rest.join(' '), depth + 1, out);
   else if (program === 'source' || program === '.') { if (rest.some((a) => isDynamic(a) || STDIN_SCRIPT.test(a))) out.push(finding([], program, 'stdin', { deny: 'stdin-shell' })); }
@@ -463,6 +536,7 @@ function haltSource({ env, configFile, projectDir, cwd }) {
 function decide({ command, env = process.env, configPath, cwd = process.cwd() } = {}) {
   const projectDir = env.CLAUDE_PROJECT_DIR || '';
   const configFile = configPath && fs.existsSync(configPath) ? configPath : null;
+  setGuard({ configFile, cwd });
   const result = classifyCommand(command);
   const hash = hashOf(command);
   const writes = result.findings;
@@ -510,6 +584,12 @@ function decide({ command, env = process.env, configPath, cwd = process.cwd() } 
     } else if (f.deny === 'publish') {
       code = 'PUBLISH';
       why = `${f.program} ${f.op || ''} publishes to a remote. A shell command never does that in an autonomous run: a heal is published by scripts/autonomy/publish-heal.js, which refuses any branch outside qa/ and any default branch`;
+    } else if (f.deny === 'unresolved-path') {
+      code = 'UNRESOLVED_PATH';
+      why = `${f.program} changes files and was given a path this gate cannot check (a variable, a glob, or a relative path after cd), so it might reach qa-config.json, the kill switch, the ledger or the harness itself. Write the path out in full`;
+    } else if (f.deny === 'approval') {
+      code = 'APPROVAL';
+      why = 'approving a proposal is a person\'s decision (scripts/autonomy/approve.js, run in a terminal): an autonomous run proposes and never approves, whatever its tiers';
     } else if (f.deny === 'unresolved') {
       code = 'UNRESOLVED';
       why = 'the command or script to run is built from a variable or a substitution, so what it does cannot be checked. Write the name out';
@@ -563,7 +643,8 @@ function record(result, { configPath, env }) {
 }
 
 // Write, Edit and MultiEdit: the same three names are off limits to the model's file tools. Nothing else about a file write is this gate's business.
-function decideFile(filePath) {
+function decideFile(filePath, { configPath, cwd } = {}) {
+  setGuard({ configFile: configPath && fs.existsSync(configPath) ? configPath : null, cwd });
   if (typeof filePath !== 'string') return deny('BAD_INPUT', 'BLOCKED by the tier gate: the file path in the hook input is not text.');
   if (isProtectedPath(filePath)) return deny('PROTECTED', 'BLOCKED by the tier gate: qa-config.json, the kill switch (.qa-halt) and the ledger (.qa-ledger) can only be changed by a person, not by an autonomous run.');
   return { decision: 'allow', code: 'NO_WRITE', audit: [] };
@@ -583,7 +664,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
     try { input = JSON.parse(raw); } catch { return deny('BAD_INPUT', 'BLOCKED by the tier gate: the hook input is not JSON, so the command cannot be read.'); }
     const toolInput = input && typeof input === 'object' && input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
     const filePath = toolInput.file_path !== undefined ? toolInput.file_path : toolInput.notebook_path;
-    if (filePath !== undefined) return decideFile(filePath);
+    if (filePath !== undefined) return decideFile(filePath, { configPath });
     const command = toolInput.command;
     if (command === undefined || command === '') return { decision: 'allow', code: 'NO_COMMAND', audit: [] };
     result = decide({ command, env, configPath });

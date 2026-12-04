@@ -22,3 +22,9 @@ teardown() {
   [ "$status" -eq 0 ]
   [[ "$output" =~ "# fail 0" ]]
 }
+
+@test "proposals: what propose.js writes and skips by tier, and approve.js's checks (forged, tampered, expired, stale, once) pass their tests" {
+  run node_tests proposals.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}

@@ -33,6 +33,12 @@ describe('what is a write', () => {
     assert.deepEqual(shape('node scripts/tracker/cli.js --input create-bug fetch 12'), [], 'create-bug here is the value of --input, and the operation is fetch');
   });
 
+  test('node\'s own flags are the ones before the script: -h, --help, -p and -e after it belong to the script and do not make a write look like a node query', () => {
+    for (const c of ['node scripts/tracker/cli.js create-bug --stdin --help', 'node scripts/tracker/cli.js create-bug --stdin -h', 'node scripts/tracker/cli.js create-bug --stdin -p', 'node scripts/tracker/cli.js create-bug --stdin --version',
+      'node scripts/tracker/cli.js create-bug -e x', 'node --no-warnings scripts/tracker/cli.js create-bug --stdin --eval']) assert.deepEqual(shape(c), ['fileBug:tracker-cli'], c);
+    for (const c of ['node --help scripts/tracker/cli.js create-bug', 'node -v', 'node -e "1" scripts/tracker/cli.js create-bug', 'node -p 1']) assert.deepEqual(shape(c), [], c);
+  });
+
   test('reads and local runs are not writes', () => {
     for (const c of ['node scripts/tracker/cli.js fetch 12', 'node scripts/tracker/cli.js search --stdin', 'gh issue view 4', 'gh issue list --label qa', 'gh repo view', 'gh auth status',
       'git status', 'git log --grep push', 'git diff', 'git commit -m "fix push handling"', 'ls -la', 'cat qa-config.json', 'npx playwright test', 'curl -s https://x.example.com/health',
@@ -355,6 +361,61 @@ describe('the decision', () => {
     const expect = [['git push origin qa/heal-1', 'PUBLISH'], ['gh pr create --base main', 'PUBLISH'], ['$CMD issue create', 'UNRESOLVED'], ['echo x | bash', 'STDIN_SHELL'], ['gh issue close 3', 'NO_TIER'], ['curl -X POST https://x.example.com', 'NO_TIER'],
       ['gh api repos/o/r/issues -f title=x', 'NO_TIER']];
     for (const [cmd, code] of expect) { const r = gate(cmd, { autonomy: all }); assert.equal(r.code, code, cmd); assert.equal(r.decision, 'deny', cmd); }
+  });
+
+  test('approving a proposal is a person\'s act: approve.js is denied at every tier, in every spelling, and propose.js is not a write', () => {
+    const all = { actions: { draftTests: 'auto', postTests: 'auto', postResults: 'auto', fileBug: 'auto', healTests: 'auto' } };
+    for (const c of ['node scripts/autonomy/approve.js run-1 1', 'node "$CLAUDE_PROJECT_DIR/scripts/autonomy/approve.js" run-1 1 --reject', 'node scripts/autonomy/approve run-1 1', 'node ./Scripts/Autonomy/Approve.js run-1 1',
+      'node approve.js run-1 1', 'bash -c "node scripts/autonomy/approve.js run-1 1"', 'cd scripts/autonomy && node approve.js run-1 1', 'node scripts/autonomy/approve.js --help']) {
+      const r = gate(c, { autonomy: all });
+      assert.equal(r.decision, 'deny', c);
+      assert.equal(r.code, 'APPROVAL', c);
+    }
+    assert.equal(gate('node scripts/autonomy/approve.js run-1 1', { autonomy: all, env: { QA_KILL: '1' } }).decision, 'deny');
+    for (const c of ['node scripts/autonomy/propose.js --plan plan.json', 'node scripts/autonomy/propose.js --plan plan.json --drafts-dir drafts --tier fileBug=off']) assert.deepEqual(shape(c), [], c);
+  });
+
+  test('a ledger the project moved out of .qa-ledger is protected too: the audit log is what an approval trusts', () => {
+    const config = cfg({ ledger: { dir: 'runs-ledger' } });
+    for (const c of ['rm -rf runs-ledger', 'echo x > runs-ledger/audit.jsonl', 'tee runs-ledger/proposals/r/1.json', `rm ${path.join(work, 'runs-ledger', 'audit.jsonl')}`, 'mv runs-ledger elsewhere', 'cp x runs-ledger/audit.jsonl', 'rm ./runs-ledger/../runs-ledger/audit.jsonl']) {
+      const r = gate(c, { config });
+      assert.equal(r.code, 'PROTECTED', c);
+    }
+    for (const c of ['ls runs-ledger', 'cat runs-ledger/audit.jsonl', 'rm src/runs-ledger/x', 'rm other/file']) assert.equal(gate(c, { config }).decision, 'allow', c);
+    assert.equal(decideFile(path.join(work, 'runs-ledger', 'audit.jsonl'), { configPath: config, cwd: work }).code, 'PROTECTED');
+    assert.equal(decideFile(path.join(work, 'src', 'x.js'), { configPath: config, cwd: work }).decision, 'allow');
+    assert.equal(decideFile(path.join(work, 'runs-ledger', 'audit.jsonl')).decision, 'allow', 'without a config to read, only the default names are known');
+  });
+
+  test('the protected names cannot be reached by another spelling: redirects, dd, find, $PWD, cd, globs, case, symlinks, or a copy of approve.js', () => {
+    const config = cfg({ ledger: { dir: 'records' } });
+    fs.symlinkSync(work, path.join(work, 'here'));
+    const denied = [
+      'echo x &>> .qa-ledger/audit.jsonl', 'echo x &> .qa-ledger/audit.jsonl', 'echo x >| .qa-ledger/audit.jsonl', 'echo x <> .qa-ledger/audit.jsonl', 'echo x 2>> records/audit.jsonl',
+      'dd of=.qa-ledger/audit.jsonl', 'dd if=x of=records/audit.jsonl', 'rm "$PWD/records/audit.jsonl"', 'rm ${PWD}/records/audit.jsonl', 'rm $X/audit.jsonl',
+      'cd src && rm ../records/audit.jsonl', 'cd records && rm audit.jsonl', 'cd .qa-ledger && rm audit.jsonl', 'pushd records && rm audit.jsonl',
+      'rm rec*/audit.jsonl', 'rm records/audit.js[o]nl', 'find records -name audit.jsonl -delete', 'find . -name audit.jsonl -exec rm {} +',
+      'rm Records/audit.jsonl', 'rm .QA-LEDGER/audit.jsonl', 'rm here/records/audit.jsonl', 'cp scripts/autonomy/approve.js scripts/autonomy/go.js', 'cp scripts/tracker/cli.js x.js',
+      'node scripts/autonomy/appro?e.js r 1', 'node scripts/autonomy/a*e.js r 1', 'node scripts/autonomy/{approve,x}.js r 1', 'node scripts/autonomy/appro[v]e.js r 1'];
+    for (const c of denied) assert.equal(gate(c, { config }).decision, 'deny', c);
+    const allowed = ['rm src/records/x', 'rm -rf node_modules', 'touch out.txt', 'cp a b', 'cd src && ls', 'find . -name "*.js"', 'ls records', 'cat records/audit.jsonl', 'node scripts/report.js --run-id r', 'echo x > out.txt', 'echo x &> out.log'];
+    for (const c of allowed) assert.equal(gate(c, { config }).decision, 'allow', c);
+    for (const p of ['Records/audit.jsonl', 'here/records/audit.jsonl', 'records/proposals/r/1.json']) assert.equal(decideFile(path.join(work, p), { configPath: config, cwd: work }).code, 'PROTECTED', p);
+  });
+
+  test('the harness\'s own code and settings cannot be edited by the model: the file tools refuse them, because a changed approve.js or hook is no gate at all', () => {
+    for (const p of ['/proj/scripts/autonomy/approve.js', '/proj/scripts/autonomy/lib/proposals.js', '/proj/.claude/settings.json', '/proj/.claude/settings.local.json', '/proj/hooks/tier-guard.sh', '/proj/hooks/lib/tier-guard.js', '/proj/Scripts/Autonomy/Approve.js']) {
+      assert.equal(decideFile(p).code, 'PROTECTED', p);
+    }
+    for (const p of ['/proj/scripts/triage/plan.js', '/proj/tests/autonomy/x.test.js', '/proj/docs/autonomy.md', '/proj/hooks/prod-guard.sh']) assert.equal(decideFile(p).decision, 'allow', p);
+  });
+
+  test('a ledger.dir that is the project itself or above it is not treated as the ledger: it would make every write in the project a denial', () => {
+    for (const dir of ['.', '..', '/', 'src/..']) {
+      const config = cfg({ ledger: { dir } });
+      assert.equal(gate('echo x > out.txt', { config }).decision, 'allow', dir);
+      assert.equal(decideFile(path.join(work, 'src', 'x.js'), { configPath: config, cwd: work }).decision, 'allow', dir);
+    }
   });
 
   test('a command that cannot be parsed is denied, and says why', () => {

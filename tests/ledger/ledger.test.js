@@ -66,6 +66,8 @@ describe('records', () => {
       'gate.allow': { action: 'fileBug', tier: 'auto', program: 'gh', op: 'issue create', commandHash: '0123456789abcdef' },
       'gate.deny': { action: 'healTests', tier: 'propose', reason: 'TIER_PROPOSE', program: 'heal', commandHash: '0123456789abcdef' },
       halt: { source: 'file', action: 'fileBug', program: 'gh' },
+      proposal: { n: 1, op: 'create-bug', key: 'fp-1-run', planHash: '0123456789abcdef', inputHash: '0123456789abcdef', expiresAt: '2026-01-09T00:00:00.000Z' },
+      approval: { n: 1, decision: 'approved', key: 'fp-1-run', inputHash: '0123456789abcdef', by: 'jo' },
       warning: { message: 'the tracker search could not see everything' },
     };
     assert.deepEqual(Object.keys(sample).sort(), Object.keys(TYPES).sort(), 'the sample covers every type');

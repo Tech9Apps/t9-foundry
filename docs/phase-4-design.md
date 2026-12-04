@@ -396,3 +396,53 @@ Written as the build goes, below the plan, which is left as it was.
   harness script under another name (`ln -s scripts/tracker/cli.js x.js`) is not recognised. The protected-name rule is by name, so a rename of the
   file first (`mv`, which is refused) is the only route. Whether the harness treats a hook that times out as blocking was not measured; the work cap
   keeps the gate far inside its 5 seconds.
+
+### Slice 3: proposals and approval
+
+- **`scripts/autonomy/propose.js --plan plan.json [--drafts-dir DIR] [--tier action=tier] [--dry-run]`** writes `<ledger>/proposals/<runId>/<n>.json` for every
+  plan step that would write (`file-bug`, `file-regression`, `comment-existing`) whose effective tier is `propose`. `off` proposes nothing; `auto` proposes
+  nothing either, because `act.js` (slice 4) does that write and a proposal would be a second way to make it. A dry run turns `auto` into `propose`, so it still shows
+  what it would have done. A comment needs `postResults` and `fileBug` both, the same rule the gate applies to `cli.js comment`. It talks to no tracker.
+- **The model drafts, code acts.** A plan has no input for a new bug, because the model writes the text. `--drafts-dir` holds one `<fingerprint token>.json` per bug
+  (`title`, `body`, optional `priority` and `labels`). The key and the fingerprint marker are put in by code (a draft cannot choose its own key), and a comment's
+  input comes from the plan, never from a draft. A bug with no draft, or one the tracker contract refuses, is still proposed, with `input: null` and the reason,
+  so a person sees it; approval refuses it (`NO_INPUT`) until a good draft exists and `propose.js` is run again. Running it again replaces pending proposals only.
+- **What `approve.js` believes is the audit log, not the file.** `propose.js` writes a `proposal` record (`n`, `op`, `key`, `planHash`, `inputHash`, `expiresAt`) to
+  `audit.jsonl` before the file, and `approve.js` refuses: a file with no matching record (`FORGED`, which includes a changed key or operation); an input that no longer
+  hashes to the recorded one (`TAMPERED`); a proposal past the expiry **in the record**, so editing the file's date does nothing (`EXPIRED`, recorded as an `approval`
+  with decision `expired`); one already rejected or expired (`ALREADY_HANDLED`); and one with no input (`NO_INPUT`). The records hold hashes, never the drafted text.
+- **The approval is recorded before the write.** If the record cannot be written, nothing is written. The write is `runOnce` with the plan's own key, so approving
+  twice writes once (the second call returns the first result without touching the tracker), and a write that failed leaves the proposal pending: approving again
+  retries it, without the tracker check (the report that check would find is the one the first attempt may have made), and without a second `approval` record.
+- **The tracker check at approval.** A comment needs its report to still be open (found by a search for the fingerprint token, `open: true`); a new bug needs no open
+  report with the token to have appeared since (then the move is a comment, which is a different proposal). Anything else is `STALE`, changes nothing, and says why. A
+  report that search cannot find is refused rather than assumed open: the cost is one more triage run, and the alternative is a comment on a closed ticket.
+  The check is an injectable function, so the default is tested against the mock and the other cases against a stub.
+- **A person, not the model.** `approve.js` refuses to run unless stdin is a terminal (a headless session has none; `QA_AUTONOMOUS` is checked too, but only as a second
+  line, because `QA_AUTONOMOUS=0 node ...` switches an env check off), and the gate classifies it as never allowed at any tier (code `APPROVAL`, also under the kill switch). The design's "one-shot approval token the gate recognises" was dropped: a person running the command
+  in a terminal needs no token, and a token would be one more thing for the model to look for. `propose.js` is not a write, so a run may use it.
+- **Found while building it, and fixed here.** (1) Node's own flags were looked for anywhere in the command, so `node scripts/tracker/cli.js create-bug --stdin --help`
+  (or `-h`, `-p`, `--version`) was taken for a node query and allowed. They now count only before the script. This was a bypass of the slice-2 gate for every script, with a
+  test for each flag. (2) The gate protected the ledger by the name `.qa-ledger`, but the audit log is now what approvals trust and a project can set `ledger.dir`. The
+  folder the config names is protected by where it is (resolved against the working directory) for Bash mutators, redirections and the file tools.
+- **New record types:** `proposal` and `approval`, in `TYPES`, in `schemas/ledger-record.schema.json` and in the all-types test sample.
+- **Not done here:** approval from a ticket or pull request comment (open question 3: CLI first, as decided); `act.js` for `auto` (slice 4); a way to list pending proposals
+  (read `<ledger>/proposals/<runId>/`).
+- **Limits.** The audit log and the proposal files are plain files. The gate keeps the model's tools away from them, but a script the model is allowed to run could
+  still write to them, so this binding is as strong as the headless allow-list (slice 5) and no stronger; the hashes make a change detectable by a person afterwards.
+- **Independent review, and what it changed.** A reviewer given only the code tried to get a write, or an approval, past it. Nine findings, each reproduced and each now
+  fixed with a test: (1) `approve.js` was reachable through a glob (`appro?e.js`), a brace, or a copy of the script, and its env check was one `QA_AUTONOMOUS=0` from off:
+  a glob or brace in a script name is now denied as unresolved, copying or moving a harness script is refused, and approval needs a real terminal; (2) an approval was matched
+  by run and number only, so a re-propose after a failed write could change what a later approval wrote, with no expiry and no check: decisions are now bound to the input hash,
+  `propose.js` leaves any proposal a person has decided on alone, and approval needs `--confirm` with the start of the input hash `propose.js` printed, so what is approved is what
+  was shown even if the file was replaced in between; (3) the ledger protection could be sidestepped with `&>>`, `>|`, `<>`, `dd of=`, `$PWD`, a `cd` first, a glob, `find -delete`,
+  upper case on a case-insensitive disk, or a symlink: redirections are read in every spelling, `KEY=path` words are read by value, a mutator given a variable, a glob or a path
+  after `cd` is denied as unresolved (`UNRESOLVED_PATH`), `find -delete` is denied, paths are compared without case and through symlinks, and the harness's own gate code
+  (`scripts/autonomy/`, `hooks/tier-guard.*`, `.claude/settings*.json`) is closed to the file tools; (4) a draft could carry another failure's key, tag or fingerprint
+  and make that failure's bug a duplicate that was never filed: refused at propose time; (5) a reject and an approve could race and still write: the decision is recorded under
+  a lock on the proposal after looking again, so whichever lands first stands; (6) expiry used the first record for the same content, not the latest; (7) `--reject` on an
+  approved proposal reported the approval again; (8) a plan step named `constructor` crashed `propose.js` after it had written earlier proposals: steps are looked up as own
+  properties and the whole plan is checked before the first write; (9) a `ledger.dir` of `.`, `..` or `/` made every write a denial: such a folder is not treated as the ledger.
+- **Costs of that, stated.** A mutator (`rm`, `mv`, `cp`, `touch`, ...) given a variable, a glob or a path after `cd` is now denied in an autonomous run, so cleanup is written out in full.
+  `ln -s` followed by a path through the new link is still not followed (the link does not exist when the command is checked). `node -e` and a library call to `approve()` are
+  outside what the gate reads, as the slice 2 limits already say; the terminal check and the hash are what a model without a terminal is stopped by.

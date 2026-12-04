@@ -60,6 +60,10 @@ const TYPES = {
   'gate.allow': { action: 'string', tier: 'string', program: 'string', op: 'string?', commandHash: 'string' },
   'gate.deny': { action: 'string', tier: 'string?', reason: 'string', program: 'string', op: 'string?', commandHash: 'string' },
   halt: { source: ['env', 'file'], action: 'string?', program: 'string?' },
+  // Phase 4, proposals (scripts/autonomy/propose.js and approve.js), in audit.jsonl. approve.js believes these records, not the proposal files: a file with no
+  // matching `proposal` record is forged, and the hashes bind the input, the key and the operation to what propose.js wrote. They hold hashes, never the drafted text.
+  proposal: { n: 'number', op: ['create-bug', 'comment'], key: 'string', planHash: 'string', inputHash: 'string?', expiresAt: 'string' },
+  approval: { n: 'number', decision: ['approved', 'rejected', 'expired'], key: 'string', inputHash: 'string?', by: 'string?' },
 };
 const ENVELOPE = { v: [VERSION], ts: 'string', runId: 'string', type: Object.keys(TYPES), truncated: 'boolean?' };
 // What a finished claim carries as its result: the same three fields action.done does.
