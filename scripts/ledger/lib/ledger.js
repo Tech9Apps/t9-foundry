@@ -51,7 +51,8 @@ const TYPES = {
   'action.done': { key: 'string', id: 'string?', url: 'string?', deduplicated: 'boolean?' },
   'action.failed': { key: 'string', code: 'string', message: 'string?' },
   'heal.begin': { branch: 'string', baseSha: 'string', tokens: 'array?' },
-  'heal.end': { branch: 'string', outcome: ['kept', 'reverted', 'interrupted'] },
+  // commit and root are what publish-heal.js holds a kept branch to: the tip heal.js left it at, and the repository (its real top-level path) it was made in
+  'heal.end': { branch: 'string', outcome: ['kept', 'reverted', 'interrupted'], commit: 'string?', root: 'string?' },
   budget: { wallClockMs: 'number?', turns: 'number?', costUsd: 'number?', exceeded: 'string?' },
   warning: { message: 'string' },
   'run.end': { exit: 'number', complete: 'boolean', counts: 'object?' },

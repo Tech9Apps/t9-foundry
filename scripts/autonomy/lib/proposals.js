@@ -221,4 +221,4 @@ async function approve({ ledger, runId, n, adapter, reject = false, confirm, rec
   return { runId, n, status: 'approved', result: readProposal(ledger, runId, n).result };
 }
 
-module.exports = { propose, approve, readProposal, defaultRecheck, planHashOf, inputHashOf, proposalsDir, STEP_OP, STEP_ACTIONS, TTL_MS };
+module.exports = { propose, approve, readProposal, defaultRecheck, planHashOf, inputHashOf, proposalsDir, inputFor, checkRunId, own, strictest, STEP_OP, STEP_ACTIONS, TTL_MS };

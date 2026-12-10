@@ -39,6 +39,16 @@ describe('what is a write', () => {
     for (const c of ['node --help scripts/tracker/cli.js create-bug', 'node -v', 'node -e "1" scripts/tracker/cli.js create-bug', 'node -p 1']) assert.deepEqual(shape(c), [], c);
   });
 
+  test('act.js writes to the tracker (a comment needs both tiers) and publish-heal.js pushes: both are writes, in every spelling, unless publish-heal.js is only previewing', () => {
+    for (const c of ['node scripts/autonomy/act.js --plan plan.json', 'node "$CLAUDE_PROJECT_DIR/scripts/autonomy/act.js" --plan p.json --drafts-dir d', 'node ./Scripts/Autonomy/Act --plan p.json', 'FOO=1 node scripts/autonomy/act.js --plan p.json --tier fileBug=auto']) {
+      assert.deepEqual(shape(c), ['postResults+fileBug:act'], c);
+    }
+    for (const c of ['node scripts/autonomy/publish-heal.js --branch qa/heal-1', 'node scripts/autonomy/publish-heal --branch qa/heal-1 --base main', 'node scripts/autonomy/publish-heal.js --branch --preview', 'cd scripts/autonomy && node publish-heal.js --branch qa/heal-1']) {
+      assert.deepEqual(shape(c), ['healTests:publish-heal'], c);
+    }
+    for (const c of ['node scripts/autonomy/publish-heal.js --branch qa/heal-1 --preview', 'node scripts/autonomy/publish-heal.js --preview --branch qa/heal-1']) assert.deepEqual(shape(c), [], c);
+  });
+
   test('reads and local runs are not writes', () => {
     for (const c of ['node scripts/tracker/cli.js fetch 12', 'node scripts/tracker/cli.js search --stdin', 'gh issue view 4', 'gh issue list --label qa', 'gh repo view', 'gh auth status',
       'git status', 'git log --grep push', 'git diff', 'git commit -m "fix push handling"', 'ls -la', 'cat qa-config.json', 'npx playwright test', 'curl -s https://x.example.com/health',
@@ -361,6 +371,48 @@ describe('the decision', () => {
     const expect = [['git push origin qa/heal-1', 'PUBLISH'], ['gh pr create --base main', 'PUBLISH'], ['$CMD issue create', 'UNRESOLVED'], ['echo x | bash', 'STDIN_SHELL'], ['gh issue close 3', 'NO_TIER'], ['curl -X POST https://x.example.com', 'NO_TIER'],
       ['gh api repos/o/r/issues -f title=x', 'NO_TIER']];
     for (const [cmd, code] of expect) { const r = gate(cmd, { autonomy: all }); assert.equal(r.code, code, cmd); assert.equal(r.decision, 'deny', cmd); }
+  });
+
+  test('--preview cannot be smuggled in as the value of any publish-heal.js flag: that is still a publish', () => {
+    const { FLAGS } = require('../../scripts/autonomy/publish-heal');
+    const valued = Object.entries(FLAGS).filter(([, spec]) => !spec.set).map(([flag]) => flag);
+    assert.ok(valued.length >= 8);
+    for (const flag of valued) assert.deepEqual(shape(`node scripts/autonomy/publish-heal.js ${flag} --preview --branch qa/x`), ['healTests:publish-heal'], flag);
+  });
+
+  test('a GIT_CONFIG variable anywhere in the leading assignments, and settings that redirect or hook a push, are denied', () => {
+    for (const c of ['A=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/x node scripts/autonomy/publish-heal.js --branch qa/x', 'A=1 GIT_CONFIG_COUNT=1 git status',
+      'git config push.followTags true', 'git config remote.origin.pushurl /x', 'git config --local core.hooksPath /x', 'git config url./x.pushInsteadOf y', 'git -c core.hooksPath=/x status', 'git -c push.followTags=true status',
+      'git remote set-url --push origin /x', 'git remote add evil /x', 'git config include.path /x']) {
+      assert.equal(gate(c, { autonomy: { actions: { healTests: 'auto' } } }).decision, 'deny', c);
+    }
+    for (const c of ['git config --get remote.origin.url', 'git config --list', 'git config --get push.default', 'git remote -v', 'git remote get-url origin', 'git config user.name']) {
+      assert.equal(gate(c, { autonomy: { actions: { healTests: 'auto' } } }).decision, 'allow', c);
+    }
+  });
+
+  test('a .qa-halt next to the project, or where the command runs, stops a write even when --config points somewhere else', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-halt-'));
+    const elsewhere = path.join(dir, 'elsewhere'); fs.mkdirSync(elsewhere);
+    const cfg = path.join(elsewhere, 'qa-config.json'); fs.writeFileSync(cfg, '{}');
+    fs.writeFileSync(path.join(dir, '.qa-halt'), '');
+    const { haltSource } = require('../../hooks/lib/tier-guard');
+    assert.equal(haltSource({ env: {}, configFile: cfg, projectDir: dir, cwd: os.tmpdir() }).source, 'file');
+    assert.equal(haltSource({ env: {}, configFile: cfg, projectDir: '', cwd: dir }).source, 'file');
+    assert.equal(haltSource({ env: {}, configFile: cfg, projectDir: elsewhere, cwd: elsewhere }), null);
+  });
+
+  test('act.js and publish-heal.js are allowed only at auto, and their tiers are the ones they govern', () => {
+    const cmdAct = 'node scripts/autonomy/act.js --plan plan.json';
+    const cmdPub = 'node scripts/autonomy/publish-heal.js --branch qa/heal-1';
+    assert.equal(gate(cmdAct, { autonomy: { actions: { fileBug: 'auto', postResults: 'auto' } } }).decision, 'allow');
+    assert.equal(gate(cmdAct, { autonomy: { actions: { fileBug: 'auto' } } }).code, 'TIER_PROPOSE', 'a comment is both, and postResults is still propose');
+    assert.equal(gate(cmdAct, { autonomy: { actions: { fileBug: 'auto', postResults: 'off' } } }).code, 'TIER_OFF');
+    assert.equal(gate(cmdPub, { autonomy: { actions: { healTests: 'auto' } } }).decision, 'allow');
+    assert.equal(gate(cmdPub, { autonomy: { actions: { fileBug: 'auto', postResults: 'auto', postTests: 'auto' } } }).code, 'TIER_PROPOSE');
+    assert.equal(gate(cmdPub, { autonomy: { actions: { healTests: 'auto' } }, env: { QA_KILL: '1' } }).code, 'HALTED');
+    assert.equal(gate(cmdPub, { autonomy: { actions: { healTests: 'auto' } }, env: { QA_CONTEXT_MODE: 'inline' } }).code, 'INLINE_CONTEXT');
+    assert.equal(gate('node scripts/autonomy/publish-heal.js --branch qa/heal-1 --preview', { autonomy: { actions: { healTests: 'off' } } }).decision, 'allow', 'a preview writes nothing');
   });
 
   test('approving a proposal is a person\'s act: approve.js is denied at every tier, in every spelling, and propose.js is not a write', () => {

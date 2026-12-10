@@ -446,3 +446,47 @@ Written as the build goes, below the plan, which is left as it was.
 - **Costs of that, stated.** A mutator (`rm`, `mv`, `cp`, `touch`, ...) given a variable, a glob or a path after `cd` is now denied in an autonomous run, so cleanup is written out in full.
   `ln -s` followed by a path through the new link is still not followed (the link does not exist when the command is checked). `node -e` and a library call to `approve()` are
   outside what the gate reads, as the slice 2 limits already say; the terminal check and the hash are what a model without a terminal is stopped by.
+
+### Slice 4: `act.js` and `publish-heal.js`
+
+- **A shared self-check, `scripts/autonomy/lib/may-write.js`.** The gate cannot see inside a script it has allowed, so a script that writes asks the gate's questions itself,
+  in the gate's order: the kill switch (looked at again before every write, so a `.qa-halt` that appears mid-run stops the next one and is recorded as a `halt`), the inline
+  boundary (`QA_CONTEXT_MODE` other than `config` writes nothing), then the tier (config, tightened by `--tier` and `QA_TIERS`, and by `--dry-run` and `QA_DRY_RUN`; the
+  stricter of a flag and the environment wins; a loosening is a usage error, and a missing config is `NO_CONFIG`). Only `auto` writes. The gate's `haltSource` is the one
+  implementation of the kill switch, imported rather than copied.
+- **`act.js --plan plan.json [--drafts-dir DIR]`** runs the plan steps that write, at `auto` only, through `runOnce` (so once per ledger key, and a second run reports
+  `deduplicated`). A comment needs `postResults` and `fileBug` both. `propose` and `off` steps are skipped and say which tier held them. Before each write the allowance is
+  on the audit log as a `gate.allow` record (program `act.js`), and if that record cannot be written the step fails with `AUDIT` and writes nothing. One step failing does not
+  stop the others; a halt stops all that remain. Exit 0 / 1 (a step failed) / 2 (usage) / 3 (halted).
+- **A plan is input, and act.js does not take it on trust.** A step whose comment is not for the report the plan found, whose key is not `fp-<fingerprint>-<run>[-comment]`,
+  or whose marker is for another token, is refused (`PLAN`) and nothing is written for it. Bug text still comes from drafts, with the same rules as `propose.js` (the key and the
+  fingerprint marker are added by code, a draft cannot carry another failure's marker). What it cannot know is whether `plan.json` was edited after `plan.js` wrote it with a
+  consistent but different target; the launcher (slice 5) runs `plan.js` and `act.js` in one process chain, and the model's file tools cannot reach the plan's folder to write
+  a plan there only if the launcher keeps it somewhere they are denied. Stated here so nobody assumes more.
+- **`publish-heal.js --branch qa/heal-...`** is the one code path that pushes. It publishes only a branch the ledger says `heal.js` kept (`heal.end` with outcome `kept`), and
+  refuses, each with a code and a test: a name that is not `qa/` plus plain names (`BAD_BRANCH`: shell syntax, options, `..`, `//`, patterns, `.lock`, full ref names, upper
+  case, over 100 characters); a remote that is not a plain name of this repository's (`BAD_REMOTE`); a base that is not a plain branch name (`BAD_BASE`); a tag or remote-only
+  ref (`NO_SUCH_BRANCH`); a ref that is a symlink or under one (`BAD_REF`); a branch the ledger does not know (`NOT_A_HEAL`); a repository whose default branch cannot be found
+  (`NO_DEFAULT_BRANCH`); and a branch with nothing beyond the default branch (`NOTHING_TO_PUBLISH`). The push names exactly one ref (`refs/heads/<b>:refs/heads/<b>`) and has
+  no force, so a non-fast-forward is `PUSH_FAILED` and the remote is untouched. The pull request is opened by `gh pr create --base <default> --head <b>` with a body built by code
+  from the branch's commit subjects; a failure after the push is `PR_FAILED` with `pushed: true`, and running it again finds the open pull request and does not open a second.
+  `--preview` checks everything and writes nothing, at any tier. Runs only at `healTests=auto`.
+- **What "a heal kept" means (review finding, reproduced).** A kept heal is a commit in a repository, not a branch name. `heal.js` now records `commit` (the tip it left the branch at) and `root`
+  (the real top-level path of the repository) in `heal.end`; `publish-heal.js` publishes only when the branch's tip equals a kept record's commit and the repository is that root, and it pushes
+  `<commit>:refs/heads/<branch>`, so a commit added afterwards, a branch deleted and made again, a different `--cwd`, or a kept record from before this was recorded (no commit) is `NOT_A_HEAL`.
+- **The push is made by git, and git reads configuration.** The script runs git with every `GIT_*` variable removed from the environment, with `core.hooksPath=/dev/null`, `push.followTags=false`,
+  `--no-verify --no-follow-tags --no-recurse-submodules`, and refuses (`RISKY_GIT_CONFIG`) a repository whose local config sets a push url or refspec, `url.*`, `push.*`, `include.*`, `core.hooksPath`,
+  `core.sshCommand`, `credential.*`, `http.*` and the like, or whose push url differs from its fetch url. The reviewer reproduced a push that also sent a tag, one that went to a different
+  repository, and a `pre-push` hook that force-pushed the default branch; each is now a test. A person's own global git settings are theirs and are not refused.
+- **The gate, in step:** `GIT_CONFIG_*` anywhere among a command's leading assignments is denied (it was the first word only); `git config` or `git -c` for those push settings, and `git remote
+  set-url|add|rename|remove`, are denied unless the command only reads; the kill switch looks in every place a halt file may be (next to the config in use, the project, and where the command runs),
+  so `--config` elsewhere cannot step around it. The script's own checks are the boundary; these are the gate catching it earlier.
+- **One reading of the design, flagged.** The design says the script refuses "any base branch that is the repository's default". A pull request based on the default branch is
+  what a heal is for, and opening one merges nothing, so this is read as: the **pushed ref** may never be the default branch (it must be under `qa/`, and it is compared with the
+  default as well). A person reviews and merges. If the intent was a different base for every heal pull request, `--base` already allows it.
+- **The gate:** `act.js` is a write governed by `postResults` and `fileBug`; `publish-heal.js` is a write governed by `healTests` unless it is only previewing. Both appear in the
+  gate's script table in every spelling the classifier knows, so the gate and the script's own check ask the same tiers. The gate's own `git push` and `gh pr create` denials
+  stand: it never allows them from a command, only this script's internal calls make them.
+- **Limits.** `publish-heal.js` publishes what the ledger says a heal kept; the ledger is a plain file, protected from the model's tools by the slice 2 and 3 rules but not from
+  a script the model could run. A commit added to a heal branch after `heal.js` kept it is not published (the ledger holds the kept commit); the pull request is still where a person reads what was changed.
+  Nothing here has run against a real GitHub: `gh` is a fake in the tests, git is real against a local bare remote.

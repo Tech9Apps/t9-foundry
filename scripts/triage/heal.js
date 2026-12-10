@@ -278,7 +278,7 @@ async function heal({ report, cwd, runId, paths, maxFiles = 5, maxLines = 20, br
     ownCommit = commit;
     git(root, ['switch', base]);
     finished = true; disarm();
-    if (journal) journal.end({ branch, outcome: 'kept' });
+    if (journal) journal.end({ branch, outcome: 'kept', commit, root: fs.realpathSync(root) }); // publish-heal.js publishes this commit in this repository, and nothing added to the branch after
     return { status: 'healed', base, branch, commit, ...summary, validated, review: `git diff ${base}..${branch}` };
   } catch (err) {
     // ANY failure: put everything back exactly as found. The handlers stay armed through the revert: with none, an interrupt during it would

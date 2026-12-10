@@ -331,7 +331,8 @@ describe('heal(): crafted verdicts and validation results', () => {
     assert.equal(r.status, 'healed');
     assert.deepEqual(j.calls.map((c) => c[0]), ['begin', 'end']);
     assert.deepEqual(j.calls[0][1].tokens, [verdict().token]);
-    assert.deepEqual(j.calls[1][1], { branch: 'qa/heal-r1', outcome: 'kept' });
+    // publish-heal.js publishes only this commit in this repository: the record names both, as the heal returned them
+    assert.deepEqual(j.calls[1][1], { branch: 'qa/heal-r1', outcome: 'kept', commit: r.commit, root: fs.realpathSync(p.proj) });
   });
 
   test('when one of two failures is at the limit the WHOLE heal is refused, and the reason names every capped failure with its count', async () => {

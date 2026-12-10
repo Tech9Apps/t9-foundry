@@ -438,6 +438,12 @@
             "reverted",
             "interrupted"
           ]
+        },
+        "commit": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
         }
       }
     },

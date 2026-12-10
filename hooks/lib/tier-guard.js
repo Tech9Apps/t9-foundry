@@ -153,10 +153,13 @@ const SCRIPTS = [
   { id: 'smoke', suffix: 'scripts/tracker/smoke.js', base: 'smoke.js' },
   { id: 'orchestrate', suffix: 'scripts/triage/orchestrate.js', base: 'orchestrate.js' },
   { id: 'approve', suffix: 'scripts/autonomy/approve.js', base: 'approve.js' },
+  { id: 'act', suffix: 'scripts/autonomy/act.js', base: 'act.js' },
+  { id: 'publish-heal', suffix: 'scripts/autonomy/publish-heal.js', base: 'publish-heal.js' },
 ];
 const TRACKER_VALUE_FLAGS = new Set(['--input', '--input-file', '--source', '--config', '--base-url', '--timeout-ms', '--context-file', '--ledger-dir', '--run-id']);
 const POST_TESTS_VALUE_FLAGS = new Set(['--parent', '--cases', '--keys-file', '--only', '--ledger-dir', '--run-id', '--source', '--config', '--base-url', '--timeout-ms']);
 const REPORT_VALUE_FLAGS = new Set(['--run-id', '--dir', '--config', '--ticket', '--comment-out', '--window']);
+const PUBLISH_VALUE_FLAGS = new Set(['--branch', '--base', '--remote', '--cwd', '--config', '--ledger-dir', '--run-id', '--tier']);
 const HEAL_VALUE_FLAGS = new Set(['--report', '--main', '--framework', '--cwd', '--paths', '--spec', '--run-id', '--max-files', '--max-lines', '--out', '--config', '--ledger-dir']);
 
 const normalizeProject = (w) => w.replace(/^\$\{?CLAUDE_PROJECT_DIR\}?(?=\/|$)/, '.');
@@ -196,6 +199,13 @@ function hasFlag(args, flag, valueFlags) {
 }
 
 // Leading words that are not the command: reserved words, VAR=value assignments and redirections.
+// The NAME=value words a command starts with, whatever comes between them (FOO=1 GIT_CONFIG_COUNT=1 git ...).
+function leadingAssignments(words) {
+  const out = [];
+  for (const w of words) { if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) out.push(w); else if (!RESERVED.has(w)) break; }
+  return out;
+}
+
 function stripPrefixes(words) {
   let w = words;
   for (;;) {
@@ -229,6 +239,10 @@ function classifyScript(script, args, out) {
     if (hasFlag(args, '--apply', HEAL_VALUE_FLAGS) || hasFlag(args, '--enable', HEAL_VALUE_FLAGS)) known(['healTests'], 'apply');
   } else if (script.id === 'orchestrate') {
     if (args.includes('--heal')) known(['healTests'], 'heal'); // the orchestrator applies a heal only with --heal; whatever else it does stays local
+  } else if (script.id === 'act') {
+    known(['postResults', 'fileBug'], 'act'); // it files bugs and comments on them: a comment is both, so the stricter tier governs, as for cli.js comment
+  } else if (script.id === 'publish-heal') {
+    if (!hasFlag(args, '--preview', PUBLISH_VALUE_FLAGS)) known(['healTests'], 'publish'); // it pushes a heal branch and opens a pull request; --preview only checks
   } else if (script.id === 'smoke') {
     if (args.includes('--yes')) known(['postTests', 'fileBug', 'postResults'], 'smoke'); // it creates real items and comments in the configured tracker: all three tiers must be auto
   }
@@ -274,6 +288,10 @@ function classifyGh(args, out) {
   out.push(finding([], 'gh', pos.slice(0, 2).join(' ') || 'gh', { deny: 'unmapped' }));
 }
 
+// Git settings that move a push, add to it, or run something around it. Setting one is not something a model needs to do; the script that pushes also refuses a repository that has one.
+const PUSH_SETTING = /^(remote\..+\.(pushurl|push|receivepack|uploadpack|mirror|proxy|vcs)|url\..+|push\..+|core\.(hookspath|sshcommand|gitproxy|fsmonitor|askpass)|include\..+|includeif\..+|alias\..+)$/i;
+const CONFIG_READS = new Set(['--get', '--get-all', '--get-regexp', '--list', '-l', '--show-origin', '--get-urlmatch']);
+
 function classifyGit(args, out) {
   let i = 0;
   while (i < args.length) {
@@ -282,6 +300,7 @@ function classifyGit(args, out) {
     if (a === '-C' || a === '--git-dir' || a === '--work-tree' || a === '--namespace' || a === '--exec-path') { i += 2; continue; }
     if (a === '-c' || /^-c./.test(a) || a === '--config-env' || /^--config-env=/.test(a)) {
       const value = a === '-c' || a === '--config-env' ? args[i + 1] || '' : a.replace(/^-c/, '').replace(/^--config-env=/, '');
+      if (PUSH_SETTING.test(value.split('=')[0])) { out.push(finding([], 'git', 'config-push', { deny: 'unmapped' })); return; }
       if (/^alias\./i.test(value)) { out.push(finding([], 'git', 'alias', { deny: 'unmapped' })); return; } // `git -c alias.x=push x` would hide a push
       i += a === '-c' || a === '--config-env' ? 2 : 1;
       continue;
@@ -292,6 +311,8 @@ function classifyGit(args, out) {
   const sub = args[i];
   if (sub === 'push') out.push(finding([], 'git', 'push', { deny: 'publish' }));
   else if (sub === 'config' && args.slice(i + 1).some((a) => /^alias\./i.test(a))) out.push(finding([], 'git', 'alias', { deny: 'unmapped' }));
+  else if (sub === 'config' && !args.slice(i + 1).some((a) => CONFIG_READS.has(a)) && args.slice(i + 1).some((a) => PUSH_SETTING.test(a))) out.push(finding([], 'git', 'config-push', { deny: 'unmapped' }));
+  else if (sub === 'remote' && /^(set-url|add|rename|remove|rm|set-branches)$/.test(args[i + 1] || '')) out.push(finding([], 'git', 'remote-edit', { deny: 'unmapped' }));
 }
 
 const CURL_WRITE_LONG = /^--(data|data-raw|data-binary|data-urlencode|data-ascii|form|form-string|upload-file|json|post301|post302|post303)(=|$)/;
@@ -467,7 +488,7 @@ function classifyWords(words, out, depth, lenient = false, flat = false) {
   if (depth > MAX_DEPTH) throw unparseable('commands nested too deeply');
   const w = stripPrefixes(words);
   if (!w.length) return;
-  if (words.some((x) => /^GIT_CONFIG/.test(x)) && /^GIT_CONFIG[A-Z_0-9]*=/.test(words[0])) { out.push(finding([], 'git', 'config-env', { deny: 'unmapped' })); return; } // GIT_CONFIG_COUNT/KEY/VALUE plant an alias
+  if (leadingAssignments(words).some((x) => /^GIT_CONFIG[A-Z_0-9]*=/.test(x))) { out.push(finding([], 'git', 'config-env', { deny: 'unmapped' })); return; } // GIT_CONFIG_COUNT/KEY/VALUE plant an alias
   const cmd = normalizeProject(w[0]);
   const script = scriptFor(cmd);
   const rest = stripRedirects(w.slice(1));
@@ -527,9 +548,14 @@ const actionLabel = (f) => (f.actions.length ? f.actions.join('+') : 'unmapped')
 
 function haltSource({ env, configFile, projectDir, cwd }) {
   if (env.QA_KILL === '1') return { source: 'env', where: 'QA_KILL=1' };
-  const dir = configFile ? path.dirname(path.resolve(configFile)) : (projectDir || cwd);
-  const file = path.join(dir, '.qa-halt');
-  try { fs.lstatSync(file); return { source: 'file', where: `the file ${file}` }; } catch { return null; }
+  // Every place a person could have put it counts: next to the config in use, in the project, and where the command runs. A halt that has to be put in the one right place
+  // is a halt a --config elsewhere (or a cd) can step around.
+  const dirs = [configFile && path.dirname(path.resolve(configFile)), projectDir, cwd].filter(Boolean).map((d) => path.resolve(d));
+  for (const dir of new Set(dirs)) {
+    const file = path.join(dir, '.qa-halt');
+    try { fs.lstatSync(file); return { source: 'file', where: `the file ${file}` }; } catch { /* not here */ }
+  }
+  return null;
 }
 
 // -> { decision: 'allow'|'deny', code, reason?, audit: [ { type, fields } ] }. Pure but for reading the config and the halt file; the caller writes the audit.
@@ -681,4 +707,4 @@ if (require.main === module) {
   process.stdout.write(result.decision === 'allow' ? 'allow\n' : `deny\n${result.reason}\n`);
 }
 
-module.exports = { classifyCommand, decide, decideFile, record, scan, main, ACTIONS, TIERS };
+module.exports = { classifyCommand, decide, decideFile, record, scan, main, haltSource, ACTIONS, TIERS };

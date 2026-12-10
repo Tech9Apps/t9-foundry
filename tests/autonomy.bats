@@ -28,3 +28,15 @@ teardown() {
   [ "$status" -eq 0 ]
   [[ "$output" =~ "# fail 0" ]]
 }
+
+@test "act.js: auto steps run once through the ledger, and the tier, the kill switch, the inline boundary and a self-contradicting plan hold them back" {
+  run node_tests act.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "publish-heal.js: one branch kept by heal.js is pushed without force, and every other ref, name, remote, tier, halt and inline run is refused (real git, local bare remote)" {
+  run node_tests publish-heal.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
