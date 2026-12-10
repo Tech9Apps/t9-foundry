@@ -77,6 +77,7 @@ function world({ autonomy, budget } = {}) {
     environments: { testEnvironmentBaseUrl: 'https://staging.example.com', testEnvironmentName: 'staging', approvedEnvironments: ['staging'] },
     ticketSource: { type: 'github', github: mock.settings },
     ledger: { dir: '.qa-ledger' },
+    triage: { selfHeal: { enabled: true } }, // a heal happens only when the project allows it AND healTests is auto
     ...(autonomy ? { autonomy } : {}), ...(budget ? { budget } : {}),
   }));
   const ledgerDir = path.join(repo, '.qa-ledger');
@@ -119,9 +120,10 @@ function world({ autonomy, budget } = {}) {
     const fetchDeps = { fetch: mock.fetch, now: () => w.clock };
     if (name === 'cli.js') return inProcess(async (o) => require('../../scripts/ledger/cli').main({ ...o, now: () => w.clock }), argv, { env, cwd });
     if (name === 'orchestrate.js') {
-      const healed = argv.includes('--heal');
+      // the launcher asks for no heal unless healTests is auto; then the project's own selfHeal setting decides (what orchestrate.js does), and a heal is seeded only if both allow it
+      const healed = !argv.includes('--no-heal') && JSON.parse(fs.readFileSync(config, 'utf8')).triage.selfHeal.enabled === true;
       const runResults = async () => ({ code: w.tests.every((t) => t.status !== 'failed') ? 0 : 1, doc: result(...w.tests) });
-      const a = healed ? argv.filter((x) => x !== '--heal').concat('--no-heal') : argv; // heal.js is not run here: its kept branch is already in the ledger
+      const a = healed ? argv.concat('--no-heal') : argv; // heal.js is not run here: its kept branch is already in the ledger
       const r = await inProcess(require('../../scripts/triage/orchestrate').main, a, { env, cwd, deps: { ...fetchDeps, runResults } });
       if (healed && r.code === 0) {
         const d = JSON.parse(r.stdout);
@@ -158,6 +160,37 @@ describe('acceptance: the autonomous run, end to end, against mocks', () => {
     assert.equal(w.ghCalls.length, 0);
     assert.equal(w.slack.length, 0);
     assert.equal(fs.existsSync(path.join(w.ledgerDir, 'proposals')), false, 'not even a proposal');
+  });
+
+  test('--dry-run over an auto config runs the real act.js and propose.js as a dry run: the bug becomes a proposal, and nothing remote is written', async () => {
+    const w = world({ autonomy: ALL('auto') });
+    const r = await w.run({ dryRun: true });
+    assert.equal(r.code, EXIT.FAILED, JSON.stringify(r.data));
+    assert.equal(w.writes().length, 0, 'zero write calls to the tracker');
+    assert.deepEqual(w.remoteRefs(), ['refs/heads/main'], 'no push');
+    assert.equal(w.slack.length, 0, 'no Slack post');
+    const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+    const files = walk(path.join(w.ledgerDir, 'proposals')).filter((x) => x.endsWith('.json'));
+    assert.ok(files.some((x) => /create-bug/.test(fs.readFileSync(x, 'utf8'))), 'a create-bug proposal exists: a dry run keeps what auto would have done, for a person to approve');
+  });
+
+  test('--tier fileBug=propose over an auto config becomes a proposal too', async () => {
+    const w = world({ autonomy: ALL('auto') });
+    const r = await w.run({ tierFlags: { fileBug: 'propose' } });
+    assert.equal(r.code, EXIT.FAILED, JSON.stringify(r.data));
+    assert.equal(w.mock.createdItems().length, 0, 'no bug filed');
+    const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+    assert.ok(walk(path.join(w.ledgerDir, 'proposals')).some((x) => x.endsWith('.json')), 'a proposal');
+  });
+
+  test('a heal is published only when the project allows self-heal as well as healTests=auto', async () => {
+    const w = world({ autonomy: ALL('auto') });
+    const c = JSON.parse(fs.readFileSync(w.config, 'utf8'));
+    c.triage = { selfHeal: { enabled: false } };
+    fs.writeFileSync(w.config, JSON.stringify(c));
+    const r = await w.run();
+    assert.equal(w.ghCalls.length, 0, `no pull request: ${JSON.stringify(r.data.warnings)}`);
+    assert.deepEqual(w.remoteRefs(), ['refs/heads/main'], 'no heal branch pushed');
   });
 
   test('at propose the run writes the exact tracker input as a proposal and nothing remote', async () => {

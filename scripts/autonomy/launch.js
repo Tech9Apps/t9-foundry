@@ -96,7 +96,13 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
   data.runId = runId;
 
   let guard;
-  try { guard = writeGuard({ env, configPath, tierFlags, dryRun, cwd }); } catch (e) { return done(EXIT.HARNESS, { error: e.message }); }
+  try { guard = writeGuard({ env, configPath, tierFlags, dryRun, cwd }); } catch (e) {
+    // a halt is a halt even when the config cannot be read: CI treats exit 3 as a green notice and 2 as a failure, and a stopped project should not turn red because of its config
+    let h = null;
+    try { h = haltSource({ env, configFile: configPath ? path.resolve(cwd, configPath) : undefined, projectDir: env.CLAUDE_PROJECT_DIR || '', cwd }); } catch { /* the config is what is wrong */ }
+    if (h) return done(EXIT.HALTED, { halted: 'start', error: e.message });
+    return done(EXIT.HARNESS, { error: e.message });
+  }
   const projectDir = env.CLAUDE_PROJECT_DIR || '';
   const led = (() => { try { return enabledLedger({ configPath: guard.file, env, now }); } catch { return null; } })();
   const stage = (name, code) => data.stages.push({ stage: name, code });
@@ -145,7 +151,7 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
   // 4. the code stages. A green run ends here, with no model.
   if (halted('before-orchestrate')) return done(EXIT.HALTED);
   const healAuto = tierOf(['healTests']) === 'auto';
-  const orch = await node('orchestrate', script('triage', 'orchestrate.js'), [...cfg, '--run-id', runId, ...(ticket ? ['--ticket', ticket] : []), healAuto ? '--heal' : '--no-heal', ...runFlags]);
+  const orch = await node('orchestrate', script('triage', 'orchestrate.js'), [...cfg, '--run-id', runId, ...(ticket ? ['--ticket', ticket] : []), ...(healAuto ? [] : ['--no-heal']), ...runFlags]);
   const odoc = parseDoc(orch.stdout);
   if (orch.code === 4) return done(EXIT.REFUSED, { error: 'the run was refused: a lock or a cooldown' });
   if (orch.code !== 0 && orch.code !== 5) return done(EXIT.HARNESS, { error: `the run could not be completed (orchestrate.js exit ${orch.code})` });
@@ -193,7 +199,8 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
     }
 
     // 6. act, then propose
-    const planArgs = ['--plan', planFile, '--drafts-dir', draftsDir, ...cfg];
+    // the same tier flags and dry-run the launcher resolved: each script resolves its own tiers (it is also a command a person can run), so the strictest of the two governs and a dry run is a dry run in all of them
+    const planArgs = ['--plan', planFile, '--drafts-dir', draftsDir, ...cfg, ...(dryRun ? ['--dry-run'] : []), ...Object.entries(tierFlags).flatMap(([action, tier]) => ['--tier', `${action}=${tier}`])];
     if (!stop && tiered.some((t) => t.tier === 'auto')) {
       if (halted('before-act')) stop = 'halted';
       else {

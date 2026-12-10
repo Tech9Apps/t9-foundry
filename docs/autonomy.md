@@ -39,11 +39,14 @@ Every action that writes somewhere other than your working tree has a tier, set 
 
 | Action | Governs | At `auto` |
 |---|---|---|
-| `draftTests` | starting a model session that drafts tests | the launcher may start it |
+| `draftTests` | starting a model session to draft words | the launcher starts one session, only when a failure needs a bug written (there is no stage that drafts new tests yet) |
 | `postTests` | creating test cases on the ticket | test cases are created, once each (ledger keys) |
 | `postResults` | the run summary, to Slack (the ticket comment is not wired yet, see [limits](#limits)) | it is posted; failure-only by default |
 | `fileBug` | filing a bug, or commenting on the one already filed for a failure | bugs are filed once per failure fingerprint |
-| `healTests` | self-healing a stale selector, and publishing the result | the fix is pushed as a `qa/heal-*` branch and opened as a pull request. **A person merges it.** |
+| `healTests` | self-healing a stale selector, and publishing the result | the fix is pushed as a `qa/heal-*` branch and opened as a pull request. **A person merges it.** It also needs `triage.selfHeal.enabled` in `qa-config.json`: the launcher never turns healing on, it only turns it off. |
+
+**What `propose` records.** Only the steps that write to the tracker (filing a bug, a regression, a comment on a bug already filed) become a saved proposal for a person to approve. `postResults` and
+`healTests` at `propose` do nothing: the Slack post is not made and the heal does not run. `--dry-run` and `--tier` go to every stage, so a dry run over an `auto` config saves the proposals that `auto` would have acted on.
 
 A heal is never pushed to a default branch, never by a raw `git push`, and never with force: one script (`scripts/autonomy/publish-heal.js`) is the only
 code path that pushes, and it pushes only the commit the heal kept.
@@ -140,7 +143,7 @@ A halt is written to the audit log. Clearing the switch does not resume a halted
 ## What to look at when something went wrong
 
 - `.qa-ledger/audit.jsonl`: every allowed write (`gate.allow`), every denial (`gate.deny`), each proposal and approval, each halt. `report.js` summarises
-  the run, including an "Autonomy" section.
+  the run's test results; it does not yet have a section for the autonomy records (read `audit.jsonl` for those).
 - `qa-results/plan.json`: what the run decided to do, step by step. `qa-results/drafts/`: the model's drafts, as code accepted them.
 - A step that failed inside `act.js` or a refused push appears as a warning in the launcher's JSON output; the run still reports.
 
@@ -162,5 +165,9 @@ A halt is written to the audit log. Clearing the switch does not resume a halted
 - `postResults` posts to Slack only. Posting the summary to the **ticket** at `auto` is not built; `report.js --comment-out` writes the comment file for a person
   or a later slice to post.
 - `postTests` and `draftTests` are governed by the tiers and the gate, but the launcher does not yet run a test-drafting or test-posting stage of its own.
+- Only the gate hook protects `scripts/ledger/cli.js create-*` and `comment`, `post-tests.js` and `report.js --slack`: they have no check of their own (`act.js`, `propose.js` and `publish-heal.js` do). The launcher's
+  model session has no tools and so cannot run them; a person running a Claude Code session with `QA_AUTONOMOUS=1` is covered by the hook.
+- `publish-heal.js` checks the kill switch once, before it pushes: a halt that arrives between the push and the pull request does not stop the pull request.
+- **The launcher needs a `ledger` block** in `qa-config.json` (`/init` does not write one) and exits 2 without it. The CI templates keep and upload `.qa-ledger`, so set `ledger.dir` to `.qa-ledger`.
 - List lag on every tracker (GitHub's measured at about 8 s) is mitigated by the resume guard, not removed.
 - Heal production (`heal.js`) is covered by its own tests; the acceptance scenario seeds its kept result.

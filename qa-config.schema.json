@@ -243,7 +243,7 @@
           "properties": {
             "draftTests": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Starting a model session that drafts manual or automated tests into the working tree. Nothing remote is written, so this is the least risky tier." },
             "postTests": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Creating the drafted test cases on the ticket (post-tests.js without --dry-run, the tracker commands create-test and link), once each: the ledger's keys see to that." },
-            "postResults": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Posting the run summary to the ticket (the comment file, the tracker command comment) and to Slack (report.js --slack)." },
+            "postResults": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Posting the run summary to Slack (report.js --slack). Posting it to the ticket is not wired into the launcher yet." },
             "fileBug": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Filing a bug, or commenting on the one already filed (create-bug, and the file-bug, file-regression and comment-existing steps of a triage plan), once per fingerprint. The gate also treats a bare `gh issue create` as this action in an unattended run." },
             "healTests": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Applying a self-heal fix (needs triage.selfHeal.enabled) and publishing it: auto puts the fix on a local qa/heal-* branch, pushed and opened as a pull request by one script that refuses any other branch and any default branch." }
           }

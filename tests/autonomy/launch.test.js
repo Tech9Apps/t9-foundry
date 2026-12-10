@@ -170,10 +170,33 @@ describe('launch: the code stages and the exit code', () => {
     assert.ok(w.names().includes('report.js'));
   });
 
-  test('self-heal is asked for only at healTests=auto', async () => {
+  test('the dry run and the tier flags reach act.js and propose.js, which each resolve their own tiers', async () => {
+    const w = setup({ autonomy: AUTO });
+    w.planWith([bugStep()]);
+    await w.run({ dryRun: true, tierFlags: { postResults: 'off' } });
+    for (const script of ['act.js', 'propose.js']) {
+      const c = w.calls.find((x) => x.script === script);
+      if (!c) continue;
+      assert.ok(c.args.includes('--dry-run'), script);
+      assert.ok(c.args.join(' ').includes('--tier postResults=off'), script);
+    }
+    assert.ok(w.calls.some((x) => x.script === 'propose.js' || x.script === 'act.js'), 'at least one of them ran');
+  });
+
+  test('a halt wins over a config that cannot be read: exit 3, not 2', async () => {
+    const w = setup({ autonomy: { actions: { fileBug: 'sometimes' } } });
+    fs.writeFileSync(path.join(path.dirname(w.config), '.qa-halt'), '');
+    const r = await w.run({ cwd: path.dirname(w.config) });
+    assert.equal(r.code, EXIT.HALTED, JSON.stringify(r.data));
+    const bad = setup({ autonomy: { actions: { fileBug: 'sometimes' } } });
+    assert.equal((await bad.run()).code, EXIT.HARNESS, 'without a halt the bad config is still a harness error');
+  });
+
+  test('self-heal is never forced: at healTests=auto the project\'s own setting decides, below auto it is switched off', async () => {
     const auto = setup({ autonomy: AUTO });
     await auto.run();
-    assert.ok(auto.calls.find((c) => c.script === 'orchestrate.js').args.includes('--heal'));
+    const aa = auto.calls.find((c) => c.script === 'orchestrate.js').args;
+    assert.ok(!aa.includes('--heal') && !aa.includes('--no-heal'), 'at auto neither flag: triage.selfHeal.enabled decides');
     for (const tier of ['propose', 'off']) {
       const w = setup({ autonomy: { actions: { healTests: tier } } });
       await w.run();

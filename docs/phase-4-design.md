@@ -241,8 +241,8 @@ values, and all start by checking the `QA_HALT` variable.
   ships first with the agents' current model settings and a hook point (`launch.js` asks a `chooseModel(stage)` function, default "the
   agent's own"). Router slice 3 then plugs in. Neither blocks the other.
 - **Ledger:** gains record types `gate.allow`, `gate.deny`, `proposal`, `approval`, `halt`, all appended to `audit.jsonl`; the record
-  schema gets the new types in the same commit, and `report.js` gets an "Autonomy" section (what was acted on, what was proposed, what
-  was denied and why).
+  schema gets the new types in the same commit, and `report.js` was to get an "Autonomy" section (what was acted on, what was proposed, what
+  was denied and why). **Not built**: the audit log has the records, `report.js` does not summarise them yet.
 - **Resume guard (Phase 3 follow-up):** autonomous retries after an unknown outcome use it unchanged; `act.js` goes through `once.js` like
   every other writer.
 
@@ -590,3 +590,13 @@ secrets, now take the tests-only path; a re-run of a workflow could not save its
 the cooldown. The pull-request workflow keeps no ledger, so it has no cooldown: stated in the guide. Test mutations that survived the first rewrite (removed `persist-credentials`, `add-mask`, `include-hidden-files`, the
 token input, the retention, a wrong header, an unpinned CLI, a branch-pinned action, a job-level token, step order) are each caught now. The one that cannot be seen on a Mac (GNU `base64` wrapping at 76 columns) is held
 by a text check on the step instead of a behavioural one.
+
+**What the whole-phase review changed.** The launcher passed `--dry-run` and `--tier` to no stage but its own, so a dry run over an `auto` config made `act.js` skip the step and `propose.js` (which reads
+its own flags and the config) write nothing: safe, but the proposals a dry run is for were lost. They are forwarded now, and a scenario runs the real scripts to show it. The launcher also forced `--heal` at
+`healTests=auto`, which overrode a project's `triage.selfHeal.enabled`; it now only ever turns healing off, as the schema and this design say. A halt now wins over a config that cannot be read (exit 3, not 2).
+The guide no longer claims an "Autonomy" report section or a draftTests stage, and states what `propose` really records, that the launcher needs a `ledger` block, and which scripts only the hook protects.
+A test that restored the environment after itself only removed keys it had added (it left `GIT_*` variables overwritten for the rest of its file) is fixed.
+
+**Departures from the v2-plan outline, for the PR description:** `--max-turns` is not passed (a cost cap and a wall clock bound the session); the model session has **no tools** instead of an allowlist; approval is by
+`approve.js` in a terminal, not by a comment on the ticket, a pull request or Slack; there is no `schemaVersion` bump (an absent block means `propose`); the `qa-on-ticket` workflow also starts on the GitHub
+`issues` labelled event, not only on a dispatch; `examples/qa-config.closet.json` ships `fileBug: auto` for the sandbox pilot (decision 8), while the guide says not to go to `auto` before a first live run.

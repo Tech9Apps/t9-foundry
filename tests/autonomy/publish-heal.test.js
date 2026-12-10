@@ -281,7 +281,7 @@ describe('publish-heal: a kept heal is a commit in a repository, and the push go
     execFileSync('git', ['init', '-q', '--bare', other]);
     const before = { ...process.env };
     Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'remote.origin.pushurl', GIT_CONFIG_VALUE_0: other, GIT_SSH_COMMAND: 'false' });
-    try { await w.run({ args: { git: undefined } }); } finally { for (const k of Object.keys(process.env)) if (!(k in before)) delete process.env[k]; }
+    try { await w.run({ args: { git: undefined } }); } finally { for (const k of Object.keys(process.env)) if (!(k in before)) delete process.env[k]; for (const [k, v] of Object.entries(before)) process.env[k] = v; }
     assert.ok(w.remoteRefs().includes('refs/heads/qa/heal-1'));
     assert.equal(git(other, 'for-each-ref', '--format=%(refname)'), '');
   });
