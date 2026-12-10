@@ -535,3 +535,58 @@ Written as the build goes, below the plan, which is left as it was.
 - The model session gets a short environment: its login and proxy settings and the run's own `QA_*`, no tracker token, cloud key (unless it is told to use that cloud) or webhook.
 - `assertSafeArgs` refuses a second `--tools`, `--tools=...`, `--AllowedTools` in any case, and the flags that widen reach (`--settings`, `--mcp-config`, `--add-dir`, `--setting-sources`, `--plugin-dir`, `--agents`); a cost cap above $1000 is refused. `QA_DRY_RUN` accepts `1/true/yes/on` (it can only tighten).
 - **Left as is, on purpose:** the gate matches `launch.js` and `run-autonomous.sh` by file name anywhere, so a different project's `launch.js` run by a model is also denied (a false deny, never a false allow); `node -e "require('launch.js')"` and `make`/`npm run` wrappers are the same class as the gate's existing `node -e` limit, documented in slice 2.
+
+### Slice 6: CI templates, the docs, and the acceptance scenario
+
+- **`templates/ci/`:** `qa-nightly.yml`, `qa-on-ticket.yml`, `qa-on-pr.yml`, installed by `/setup-ci` (GitHub Actions only; GitLab and Bitbucket are not offered). Every one starts with a
+  **Halt check** step that reads the `QA_HALT` repository variable through an environment variable, and every later step waits on its result. Event data (a ticket id, a pull request
+  number, a dispatch payload) and secrets reach commands only through `env:`, never inside a `run:` line; `tests/autonomy/templates.test.js` scans every `run:` value (one-liners, literal and folded blocks) for `${{`, parses the YAML for secret scope and the fork comparison, and **runs** the shell steps
+  (the halt check, the harness-pin check, the git preparation, the exit-code handling) under bash; eleven mutations of the templates were each caught. No `pull_request_target`. Permissions are named: `contents: read` for the pull-request workflow; `contents: write` and `pull-requests: write`
+  (only what publishing a heal branch needs) for the other two. The pull-request workflow is **read-only by default** (`--dry-run`, `--tier healTests=off`) and splits fork from
+  same-repository pull requests: a fork gets no secret and runs the tests only. Concurrency: one group per ticket (an unrelated label gets its own, because GitHub cancels a *pending* run when a newer one joins its group) and one constant group for the nightly run, never
+  cancelling a run in flight; the pull-request group does cancel (it writes nothing). The design said "one group per environment" for the nightly run; one repository has one nightly workflow, so it is
+  one group. The ledger is kept between runs with `actions/cache/restore` and `actions/cache/save` (`if: always()`, a key per run, the newest restored, one prefix for all three kinds): a plain
+  cache step saves only when the job succeeds, which loses exactly the runs that found failures. Exit 3 (halted) and 4 (refused) end the job green with a
+  notice; any other non-zero exit fails it.
+- **The acceptance scenario (`tests/autonomy/acceptance.test.js`)** runs the real launcher, the real `preflight.sh`, the ledger CLI, `orchestrate.js` (its plan step searching the tracker mock),
+  `act.js`, `propose.js`, `publish-heal.js` (real git against a local bare remote) and `report.js`, in one process, with a scripted test result, a fake `claude` that answers with drafts, a fake
+  `gh`, a fake Slack fetch and the GitHub mock. It shows: every tier `off` writes, pushes and posts nothing and starts no model; `propose` writes proposals and nothing remote; `auto` files one
+  bug with the harness marker, pushes the heal branch and opens one pull request without touching the default branch, posts once to Slack, and a second run adds none of them; a green run starts
+  no model; the kill switch stops a new run, and stops a run in flight between the model session and the first write. Mutation checks: disabling the halt check fails it; forcing the heal tier
+  to `auto` in the launcher alone does not, because `publish-heal.js` refuses at the wrong tier by itself (two layers hold that line, and `launch.test.js` covers the launcher's).
+- **What the scenario does not do:** run `heal.js` (its kept result is seeded in the ledger; heal has its own tests against real projects), draft or post test cases (the launcher has no stage for
+  `draftTests` or `postTests` yet, though the gate governs them), post the summary to the **ticket** (Slack only), or talk to anything real. The v2 plan's wording, "results posted to the
+  ticket and Slack", is met for Slack only.
+- **A bug the scenario found in slice 5:** the launcher read the plan path orchestrate reported against its own working directory, not the directory orchestrate ran in. It now resolves it
+  against the child's `cwd` (regression test in `launch.test.js`).
+- **Docs and skills:** `docs/autonomy.md` (operator's guide: tiers, running, approving, CI, kill switch, the first live run, limits); `docs/prod-safety.md` (the tier gate is a second question beside the
+  five layers); README "Autonomous Mode"; `CLAUDE.md` (an Autonomous mode paragraph, the `tier-guard.sh` hook row, the docs row); `/setup-ci` (an autonomous section that copies the templates and
+  never edits the halt check, the concurrency group, the permissions or a `run:` line); `/reconfigure` (a seventh item, one action to `auto` at a time and only after the proposals have been read);
+  `/init` (writes no `autonomy` block, and says so). No hash-pinned prose was edited, so there is no re-pin.
+
+**What the slice 6 review changed (an independent read; each item reproduced or quoted).**
+
+- **A heal could never be published from CI as first written.** `actions/checkout` creates no `origin/HEAD` (`publish-heal.js` needs it), its default persisted credential is a local `http.*.extraheader`
+  that `publish-heal.js` rightly refuses, and `heal.js` commits with no author on a bare runner. The acceptance scenario had hidden all three (it sets the head, an author and no credential). The templates now
+  check out without persisting credentials and run a "Prepare git" step: an author, `origin/HEAD` from the event's default branch, and the job token as a *global* extraheader (the refusal reads only the
+  repository's own config). The step is run for real in `templates.test.js`, and `publish-heal.test.js` pins that a global credential is accepted and a local one refused. **Still unproven on a real runner.**
+- The pull-request workflow failed preflight for any GitHub tracker (`gh auth status` with no `GH_TOKEN`): it now has the read-only job token in that step.
+- Proposals could not be read from a CI run (only `qa-results/` and the audit log were uploaded): `.qa-ledger/proposals/` is uploaded too, and the approval route is written down.
+- The ledger was saved only on success; any label could cancel a waiting `ready-for-qa` run; secrets and the write token sat in the environment of `npm ci`; an empty or branch `QA_HARNESS_REF` ran the harness's
+  default branch with the secrets; the CLI version was unpinned; `head.repo.fork == false` coerces a deleted fork to "same repository". All fixed as described above, each with a test that fails without it.
+- The template tests had blind spots the reviewer reproduced (a deleted `exit 0` in the halt check, `QA_PROCEED=0`, a swapped fork condition, a job-level secret, a github-script step, an expression in a
+  `with:`); they are covered now. The acceptance scenario now uses git with no developer config, cleans up its temp directories, compares the proposal's exact adapter input, checks the filing's audit record,
+  and runs a ticket-kind scenario with its cooldown.
+- **Exit criteria that no test covers** (the design's Verification table, against what was built): a scripted model's attempted writes being denied by the gate, and hooks loading in a launched session (both
+  superseded when slice 5 made the model session tool-less; the gate and the preflight wiring check remain for a person's own session); posting generated tests to a ticket (the launcher has no such stage);
+  posting results to the **ticket**; `heal.js` producing the heal inside the scenario (seeded); a `pr`-kind run end to end; and the templates on real GitHub Actions.
+- The acceptance scenario cannot show that `act.js` alone, with its own checks removed, would fail at `propose` (the launcher is a third layer): `act.test.js` and `tiers.test.js` hold those layers one by one.
+
+**A second independent read of those fixes** found these, each fixed: the approval command in the guide used `--ledger-dir`, which `approve.js` refuses when the config names a ledger (it now says to extract the
+artifact into the configured folder, and which run id to use); `upload-artifact` skips hidden files by default, so the proposals and audit log would not have been uploaded (`include-hidden-files: true`, a test); the
+harness-pin check matched per line, so a value with a newline in it passed (bash's own anchored match now, with tests); the same-repository condition is compared as exact text; Dependabot pull requests, which get no
+secrets, now take the tests-only path; a re-run of a workflow could not save its ledger because the key repeated (the attempt number is in the key); a run started by hand from another branch had no
+`origin/<default>` for publish-heal (it is fetched); the acceptance scenario leaked the developer's global git config into publish-heal's own git calls, and did not assert that the second ticket run was refused for
+the cooldown. The pull-request workflow keeps no ledger, so it has no cooldown: stated in the guide. Test mutations that survived the first rewrite (removed `persist-credentials`, `add-mask`, `include-hidden-files`, the
+token input, the retention, a wrong header, an unpinned CLI, a branch-pinned action, a job-level token, step order) are each caught now. The one that cannot be seen on a Mac (GNU `base64` wrapping at 76 columns) is held
+by a text check on the step instead of a behavioural one.

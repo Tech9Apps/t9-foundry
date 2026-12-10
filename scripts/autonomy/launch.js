@@ -156,7 +156,8 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
   const spent = { costUsd: null, turns: null };
   let stop = null; // 'halted' | 'harness' | 'budget'
 
-  const planFile = result.files && typeof result.files.plan === 'string' ? result.files.plan : null;
+  // orchestrate was run in `cwd`, so a relative path it reports is relative to that, not to wherever this process was started
+  const planFile = result.files && typeof result.files.plan === 'string' ? path.resolve(cwd, result.files.plan) : null;
   if (orch.code === 0 && result.status !== 'green' && planFile) {
     let plan = null;
     try { plan = readJson(planFile, { unwrap: true }); } catch (e) { warn(`the plan could not be read: ${e.message}`); }

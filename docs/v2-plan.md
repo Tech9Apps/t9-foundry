@@ -1,6 +1,6 @@
 # tech9foundry v2 — Toward a Fully Agentic Tester
 
-**Status:** Phases 0 to 3 are built and merged (Phase 3 as PR #13); Phase 4 (autonomy) and Phase 5 are not started. This plan was written against `main` @ PR #6 with 73 bats tests; the suite is 415 at the end of Phase 3. The status note under each phase is the record of what shipped, and the original text is kept below it.
+**Status:** Phases 0 to 3 are built and merged (Phase 3 as PR #13); Phase 4 (autonomy) is built on one branch and awaits review and merge, Phase 5 is not started. This plan was written against `main` @ PR #6 with 73 bats tests; the suite is 415 at the end of Phase 3. The status note under each phase is the record of what shipped, and the original text is kept below it.
 
 ## Goal
 
@@ -109,7 +109,7 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 
 ## Phase 4 — Autonomy tiers and triggers *(medium)*
 
-> **Status — design written and its defaults accepted (2026-12-03); not built.** The plan, with the decisions taken, is in [phase-4-design.md](./phase-4-design.md); it merges before any code (see Delivery), and where it differs from the outline below the design doc wins (for example it proposes an additive `autonomy` block with no `schemaVersion`). Things earlier phases handed to it, so the design does not rediscover them:
+> **Status — built as one pull request of six commits (design merged 2026-12-03); verified against mocks and a fake `claude` only, not yet merged.** What shipped, and where it differs from the outline below, is in [phase-4-design.md](./phase-4-design.md#what-the-build-changed); the operator's guide is [autonomy.md](./autonomy.md). *Original status note:* The plan, with the decisions taken, is in [phase-4-design.md](./phase-4-design.md); it merges before any code (see Delivery), and where it differs from the outline below the design doc wins (for example it proposes an additive `autonomy` block with no `schemaVersion`). Things earlier phases handed to it, so the design does not rediscover them:
 >
 > - **Turn and cost caps are the launcher's to enforce.** Phase 3 only records and exposes them (`ledger budget-check`, `ledger budget-record`). `claude -p --max-turns` exists in the CLI binary (2.1.294) but is **not listed in `claude --help`**: verify it, and treat the documented `--max-budget-usd` as the hard cap.
 > - **Locks protect one machine.** Two CI runners do not share `.qa-ledger/`, so the workflow's `concurrency:` groups are what stop two jobs overlapping.

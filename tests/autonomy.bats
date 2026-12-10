@@ -116,3 +116,15 @@ wrapper_project() { # a project with a ledger and nothing else: enough for the l
     [ "$status" -eq 1 ]
   done
 }
+
+@test "the acceptance scenario: tiers off only read, propose writes nothing remote, auto writes once and a second run adds nothing, a halt stops a run mid-flight" {
+  run node_tests acceptance.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "the CI templates: no pull_request_target, no event data in a run line, the halt check first, a concurrency group, narrow permissions" {
+  run node_tests templates.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}

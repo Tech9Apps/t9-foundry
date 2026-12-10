@@ -1,0 +1,166 @@
+# Autonomous QA run for one ticket (docs/autonomy.md). Starts when a GitHub issue gets the `ready-for-qa` label, or when another tracker's automation sends a
+# `qa-ticket` repository_dispatch event with a `ticket` field in its client_payload. Installed by /setup-ci.
+#
+# A ticket's text, its labels and a dispatch payload are written by other people, so none of them is ever placed into a command line here: they arrive in
+# environment variables and are checked by the launcher (which accepts only a plain ticket id) before anything uses them.
+#
+# Names to set, in the repository's Settings (never values in this file):
+#   variables: QA_HARNESS_REPOSITORY (owner/name of the harness), QA_HARNESS_REF (a full commit sha or a version tag: the run refuses anything else), QA_CLAUDE_CLI_VERSION
+#              (an exact version, such as 2.1.294), QA_HALT (set to 1 to stop every run: the kill switch)
+#   secrets:   ANTHROPIC_API_KEY, QA_TRACKER_TOKEN (scoped to the SANDBOX project only), QA_SLACK_WEBHOOK (optional), QA_HARNESS_TOKEN (only if the harness repository is private)
+#   repository setting: "Allow GitHub Actions to create and approve pull requests" (so a heal branch can be opened as a pull request, which a person merges)
+# The install steps below assume a Node project (npm ci); change them, and the test command in qa-on-pr.yml, for another stack.
+name: QA on ticket
+
+on:
+  issues:
+    types: [labeled]
+  repository_dispatch:
+    types: [qa-ticket]
+
+permissions:
+  contents: write        # only so publish-heal.js can push a qa/heal-* branch
+  pull-requests: write   # only so it can open that branch's pull request; a person merges it
+
+# One run per ticket at a time; a second request for the same ticket waits instead of cancelling the first. A label other than ready-for-qa gets a group of its own (its run
+# id), because GitHub cancels a PENDING run when a newer one joins its group, and an unrelated label must not be able to do that to a waiting ready-for-qa run.
+concurrency:
+  group: qa-ticket-${{ github.event.client_payload.ticket || github.event.issue.number }}-${{ (github.event_name == 'repository_dispatch' || github.event.label.name == 'ready-for-qa') && 'run' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  qa:
+    name: Autonomous QA for the ticket
+    if: github.event_name == 'repository_dispatch' || github.event.label.name == 'ready-for-qa'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TICKET_ID: ${{ github.event.client_payload.ticket || github.event.issue.number }}
+      QA_HALT: ${{ vars.QA_HALT }}
+      QA_HARNESS_REPOSITORY: ${{ vars.QA_HARNESS_REPOSITORY }}
+      QA_HARNESS_REF: ${{ vars.QA_HARNESS_REF }}
+      QA_CLAUDE_CLI_VERSION: ${{ vars.QA_CLAUDE_CLI_VERSION }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Halt check
+        run: |
+          if [ "$QA_HALT" = "1" ]; then
+            echo "::notice::QA_HALT is set: this run was not started"
+            exit 0
+          fi
+          echo "QA_PROCEED=1" >> "$GITHUB_ENV"
+
+      # The harness runs with this job's secrets, so it is pinned: a full commit sha or a version tag, never a branch and never empty (an empty ref is the default branch).
+      - name: Check the harness pin
+        if: env.QA_PROCEED == '1'
+        run: |
+          # bash's own regex match, which anchors on the whole value (grep checks line by line, so a value with a newline in it would pass)
+          repo_ok='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
+          ref_ok='^([0-9a-f]{40}|v[0-9][A-Za-z0-9._-]*)$'
+          cli_ok='^[0-9]+[.][0-9]+[.][0-9]+$'
+          if [[ ! $QA_HARNESS_REPOSITORY =~ $repo_ok ]]; then
+            echo "::error::the variable QA_HARNESS_REPOSITORY must be owner/name"; exit 1
+          fi
+          if [[ ! $QA_HARNESS_REF =~ $ref_ok ]]; then
+            echo "::error::the variable QA_HARNESS_REF must be a full commit sha or a version tag such as v1.2.0, not a branch and not empty (a sha is the only pin that cannot be moved)"; exit 1
+          fi
+          if [[ ! $QA_CLAUDE_CLI_VERSION =~ $cli_ok ]]; then
+            echo "::error::the variable QA_CLAUDE_CLI_VERSION must be an exact version such as 2.1.294"; exit 1
+          fi
+      # persist-credentials: false keeps the repository's own git config free of a token (publish-heal.js refuses a repository whose config could redirect a push).
+      - uses: actions/checkout@v4
+        if: env.QA_PROCEED == '1'
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        if: env.QA_PROCEED == '1'
+        with:
+          repository: ${{ vars.QA_HARNESS_REPOSITORY }}
+          ref: ${{ vars.QA_HARNESS_REF }}
+          path: .qa-harness
+          persist-credentials: false
+          token: ${{ secrets.QA_HARNESS_TOKEN || github.token }}
+
+      - uses: actions/setup-node@v4
+        if: env.QA_PROCEED == '1'
+        with:
+          node-version: '22'
+
+      - name: Install the model CLI (a pinned version)
+        if: env.QA_PROCEED == '1'
+        run: npm install --global "@anthropic-ai/claude-code@$QA_CLAUDE_CLI_VERSION"
+
+      - name: Install the project's dependencies
+        if: env.QA_PROCEED == '1'
+        run: npm ci
+
+      # What publish-heal.js needs to push a heal branch and open its pull request: an author for the heal commit, the default branch the pull request is made against, and
+      # a credential that is NOT in the repository's own git config. The credential is the job's token (contents: write, this repository only), written to the runner's
+      # global git config for the rest of this job; the project's tests run with it readable there, so keep this job's token as narrow as the permissions: block says.
+      # The repository setting "Allow GitHub Actions to create and approve pull requests" must be on, or the pull request cannot be opened.
+      - name: Prepare git for publishing a heal branch
+        if: env.QA_PROCEED == '1'
+        env:
+          GIT_PUSH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global user.name "qa-harness"
+          git config --global user.email "qa-harness@users.noreply.github.com"
+          case "$DEFAULT_BRANCH" in
+            ""|*[!A-Za-z0-9._/-]*) echo "::error::the repository's default branch could not be read from the event"; exit 1 ;;
+          esac
+          auth=$(printf 'x-access-token:%s' "$GIT_PUSH_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          git config --global "http.https://github.com/.extraheader" "AUTHORIZATION: basic $auth"
+          # A run started by hand from another branch has no origin/<default branch> in its shallow checkout: fetch it, or publishing a heal would fail later.
+          git rev-parse --verify -q "refs/remotes/origin/$DEFAULT_BRANCH" > /dev/null || git fetch --no-tags --depth=1 origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+          git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
+
+      # The ledger is what lets a later run know a bug was filed and a ticket was run lately. It is restored here and saved after the run EVEN WHEN the run failed (a plain
+      # cache step saves only on success, which would lose exactly the runs that found something). One key per run, the newest restored. Runs of different workflows share
+      # the prefix, so two that overlap can each save without the other's changes: the tracker's own search and the open-pull-request check still stop a duplicate.
+      - name: Restore the run ledger
+        if: env.QA_PROCEED == '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: .qa-ledger
+          key: qa-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: qa-ledger-
+
+      - name: Run
+        if: env.QA_PROCEED == '1'
+        env:
+          CLAUDE_PROJECT_DIR: ${{ github.workspace }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          QA_SLACK_WEBHOOK: ${{ secrets.QA_SLACK_WEBHOOK }}
+          GH_TOKEN: ${{ github.token }}
+          # setup-ci: tracker token (the variable name is ticketSource.<type>.tokenEnvVar in qa-config.json, and it must be set there: the GitHub adapter otherwise falls back to GH_TOKEN, which cannot write issues)
+          QA_TRACKER_TOKEN: ${{ secrets.QA_TRACKER_TOKEN }}
+        run: |
+          set +e
+          bash .qa-harness/scripts/run-autonomous.sh ticket "$TICKET_ID" --config "$GITHUB_WORKSPACE/qa-config.json" -- --framework playwright
+          code=$?
+          # 3 = halted by the kill switch, 4 = refused to start (a lock, or the ticket's cooldown): neither is a failure of the tests
+          if [ "$code" -eq 3 ] || [ "$code" -eq 4 ]; then echo "::notice::run ended with exit $code (halted or refused), not a test failure"; exit 0; fi
+          exit "$code"
+
+      - name: Save the run ledger
+        if: always() && env.QA_PROCEED == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: .qa-ledger
+          key: qa-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # proposals/ is what a person reads and approves at the propose tier (docs/autonomy.md); audit.jsonl is what approve.js checks a proposal against.
+      - name: Keep the results
+        if: always() && env.QA_PROCEED == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-results
+          path: |
+            qa-results/
+            .qa-ledger/audit.jsonl
+            .qa-ledger/proposals/
+          if-no-files-found: ignore
+          include-hidden-files: true   # .qa-ledger starts with a dot, and upload-artifact skips hidden files unless told to
+          retention-days: 14

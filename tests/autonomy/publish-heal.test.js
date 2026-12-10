@@ -251,6 +251,20 @@ describe('publish-heal: a kept heal is a commit in a repository, and the push go
     assert.equal(git(w.remote, 'rev-parse', 'refs/heads/qa/heal-1'), git(w.repo, 'rev-parse', 'refs/heads/qa/heal-1'));
   });
 
+  test('a credential in the runner\'s GLOBAL git config does not stop a push (that is how the CI templates authenticate), while the same key in the repository\'s own config does', async () => {
+    const home = tmp();
+    fs.writeFileSync(path.join(home, '.gitconfig'), '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46dG9r\n');
+    const was = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const w = setup();
+      assert.equal((await w.run()).status, 'published');
+      const v = setup();
+      git(v.repo, 'config', 'http.https://github.com/.extraheader', 'AUTHORIZATION: basic x');
+      await rejectedWith(v.run(), 'RISKY_GIT_CONFIG');
+    } finally { if (was === undefined) delete process.env.HOME; else process.env.HOME = was; }
+  });
+
   test('repository git settings that redirect a push or add to it are refused: pushurl, pushInsteadOf, followTags, hooksPath, a remote push refspec', async () => {
     const settings = [['remote.origin.pushurl', '/tmp/elsewhere.git'], ['url./tmp/other.git.pushInsteadOf', 'x'], ['push.followTags', 'true'], ['core.hooksPath', '/tmp/hooks'], ['remote.origin.push', '+refs/heads/*:refs/heads/*'], ['core.sshCommand', 'true'], ['remote.origin.receivepack', 'x']];
     for (const [key, value] of settings) {

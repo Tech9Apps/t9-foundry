@@ -523,4 +523,20 @@ describe('launch: what the review of this slice reproduced', () => {
       assert.equal(w.calls.find((c) => c.script === 'propose.js').env.QA_DRY_RUN, '1', v);
     }
   });
+
+  test('a relative plan path from orchestrate is read from the directory orchestrate ran in, not from where the launcher was started', async () => {
+    const w = setup({ autonomy: AUTO });
+    fs.mkdirSync(path.join(w.dir, 'project', 'qa-results'), { recursive: true });
+    fs.writeFileSync(path.join(w.dir, 'project', 'qa-results', 'plan.json'), JSON.stringify({ ok: true, data: { runId: 'x', actions: [bugStep()], flaky: [], warnings: [] } }));
+    w.handlers['orchestrate.js'] = (c) => {
+      const p = JSON.parse(fs.readFileSync(path.join(w.dir, 'project', 'qa-results', 'plan.json'), 'utf8'));
+      p.data.runId = c.env.QA_RUN_ID; fs.writeFileSync(path.join(w.dir, 'project', 'qa-results', 'plan.json'), JSON.stringify(p));
+      return { code: 0, stdout: w.json({ status: 'triaged', files: { plan: 'qa-results/plan.json' } }), stderr: '' };
+    };
+    w.handlers.claude = () => ({ code: 0, stdout: session(), stderr: '' });
+    const r = await w.run({ cwd: path.join(w.dir, 'project') });
+    assert.ok(w.names().includes('claude') && w.names().includes('act.js'), JSON.stringify(r.data.warnings));
+    const act = w.calls.find((c) => c.script === 'act.js').args;
+    assert.equal(act[act.indexOf('--plan') + 1], path.join(w.dir, 'project', 'qa-results', 'plan.json'));
+  });
 });
