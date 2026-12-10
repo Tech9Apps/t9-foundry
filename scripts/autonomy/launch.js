@@ -1,0 +1,280 @@
+#!/usr/bin/env node
+'use strict';
+
+// The entry point of an unattended run: scripts/run-autonomous.sh <ticket|nightly|pr> [id] runs this. The design is docs/phase-4-design.md, "The launcher".
+//
+//   node scripts/autonomy/launch.js <ticket ID | pr N | nightly> [--config P] [--tier action=tier ...] [--dry-run] [--skip-network] [-- <flags for orchestrate.js>]
+//
+// In order, and each step only if the one before allowed it:
+//   1. the kill switch, then the project's config and ledger (an unattended run that cannot remember what it wrote cannot tell a repeat from a new write)
+//   2. scripts/preflight.sh                                                            (a failure is exit 2)
+//   3. ledger budget-check: may a run start, and with what limits                      (a lock or a cooldown is exit 4)
+//   4. orchestrate.js: run, re-run, classify, plan; self-heal only at healTests=auto   (CODE: a green run, or one with nothing to say, starts no model)
+//   5. ONE model session, only if a step needs words (a bug's title and body); no tools; its answer is parsed and checked (lib/headless.js)
+//   6. act.js for the steps whose tier is auto, propose.js for the ones at propose     (act before propose)
+//   7. publish-heal.js for a heal that was kept, at healTests=auto
+//   8. report.js (the summary; Slack only at postResults=auto and only if a webhook is in the environment), then ledger budget-record
+// Every child gets QA_AUTONOMOUS=1 and QA_CONTEXT_MODE=config whatever the caller's environment said, QA_RUN_ID, and the tiers this run was asked for (QA_TIERS, QA_DRY_RUN). The kill
+// switch is looked at again before every stage that can write. The launcher never passes a flag that skips hooks or permission checks, or an allow-list, to anything (lib/headless.js refuses them, and a test greps for them).
+// Output: { ok, data: { runId, kind, complete, stages[], warnings[], error? } }. Exit codes: 0 passed (or nothing to do) · 1 tests failed (triaged, acted on or proposed per tier) ·
+// 2 harness error · 3 halted by the kill switch · 4 refused to start (a lock or a cooldown) · 5 stopped by a budget (wall clock, cost, turns): complete is false.
+
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const { usage, readJson, jsonPrinter, parseFlags } = require('../lib/cli');
+const { isValidRunId } = require('../lib/ids');
+const { enabledLedger } = require('../ledger/lib/enable');
+const { ticketProblem } = require('../ledger/lib/locks');
+const { parseTierFlags } = require('./lib/tiers');
+const { writeGuard, strictest } = require('./lib/may-write');
+const { STEP_OP, STEP_ACTIONS, own } = require('./lib/proposals');
+const { buildClaudeArgs, assertSafeArgs, draftPrompt, parseSession, parseDrafts, MAX_REQUESTS } = require('./lib/headless');
+const { haltSource } = require('../../hooks/lib/tier-guard');
+
+const EXIT = { PASS: 0, FAILED: 1, HARNESS: 2, HALTED: 3, REFUSED: 4, BUDGET: 5 };
+const KINDS = ['ticket', 'nightly', 'pr'];
+const FLAGS = {
+  '--config': { key: 'config' },
+  '--tier': { key: 'tiers', list: true },
+  '--dry-run': { key: 'dryRun', set: true },
+  '--skip-network': { key: 'skipNetwork', set: true },
+};
+const OWNED_FLAGS = ['--heal', '--no-heal', '--run-id', '--ticket', '--config', '--ledger-dir', '--no-plan', '--out'];
+const DEFAULT_SESSION_USD = 1;
+const HEAL_BRANCH = /^qa(\/[A-Za-z0-9._-]+)+$/;
+const TOKEN = /^qafp[0-9a-f]{12}$/;
+// What the model session gets of the environment: where to find itself, how to reach and log in to its API, and the run's own settings. No tracker tokens, no cloud keys
+// (unless the session is told to use that cloud), no webhook. It has no tools, so nothing in it can read these; the point is that nothing has to be trusted to be unable to.
+const MODEL_ENV = /^(PATH|HOME|USER|LOGNAME|LANG|LC_[A-Z_]+|TERM|TMPDIR|TZ|SHELL|ANTHROPIC_[A-Z0-9_]+|CLAUDE_[A-Z0-9_]+|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|QA_(AUTONOMOUS|CONTEXT_MODE|RUN_ID|TIERS|DRY_RUN))$/;
+const CLOUD_ENV = /^(AWS_[A-Z0-9_]+|GOOGLE_[A-Z0-9_]+|GCLOUD_[A-Z0-9_]+|CLOUD_ML_REGION|VERTEX_[A-Z0-9_]+)$/;
+function modelEnv(env) {
+  const cloud = env.CLAUDE_CODE_USE_BEDROCK === '1' || env.CLAUDE_CODE_USE_VERTEX === '1';
+  return Object.fromEntries(Object.entries(env).filter(([k]) => MODEL_ENV.test(k) || (cloud && CLOUD_ENV.test(k))));
+}
+// --cwd given to orchestrate.js names the project it runs in; the push must be made there, not wherever the launcher was started.
+function cwdFrom(runFlags, fallback) {
+  for (let i = 0; i < runFlags.length; i += 1) {
+    if (runFlags[i] === '--cwd' && typeof runFlags[i + 1] === 'string') return path.resolve(runFlags[i + 1]);
+    if (String(runFlags[i]).startsWith('--cwd=')) return path.resolve(String(runFlags[i]).slice(6));
+  }
+  return fallback;
+}
+
+function validate(kind, id, runFlags = []) {
+  if (!KINDS.includes(kind)) throw usage(`the first argument is ${KINDS.join(', ')}`);
+  if (kind === 'nightly' && id !== undefined) throw usage('nightly takes no id');
+  if (kind === 'ticket' && (id === undefined || ticketProblem(id))) throw usage(`a ticket run needs the ticket id${id === undefined ? '' : `: ${ticketProblem(id)}`}`);
+  if (kind === 'pr' && !/^[1-9]\d{0,9}$/.test(String(id))) throw usage('a pr run needs the pull request number');
+  for (const f of runFlags) {
+    const name = String(f).split('=')[0];
+    if (OWNED_FLAGS.includes(name)) throw usage(`${name} is set by the launcher and cannot be passed through`);
+  }
+}
+
+function parseArgs(argv) {
+  const at = argv.indexOf('--');
+  const head = at < 0 ? argv : argv.slice(0, at);
+  const runFlags = at < 0 ? [] : argv.slice(at + 1);
+  if (head.length > 2) throw usage('expected <ticket ID | pr N | nightly>, then optionally -- and flags for orchestrate.js');
+  const [kind, id] = head;
+  validate(kind, id, runFlags);
+  return { kind, id, runFlags };
+}
+
+const stamp = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+const runIdFor = (kind, id, ms) => `auto-${kind}${id === undefined ? '' : `-${String(id).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60)}`}-${stamp(ms)}`;
+const parseDoc = (text) => { try { const d = JSON.parse(String(text)); return d && typeof d === 'object' ? d : null; } catch { return null; } };
+
+async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cwd = process.cwd(), configPath, tierFlags = {}, dryRun = false, skipNetwork = false, exec, now = Date.now, chooseModel = () => undefined, claudeBin = 'claude' }) {
+  const startedAt = now();
+  const data = { runId: null, kind, complete: true, stages: [], warnings: [] };
+  const done = (code, extra = {}) => ({ code, data: { ...data, ...extra } });
+  try { validate(kind, id, runFlags); } catch (e) { return done(EXIT.HARNESS, { error: e.message }); }
+  const runId = runIdFor(kind, id, startedAt);
+  if (!isValidRunId(runId)) return done(EXIT.HARNESS, { error: 'the run id could not be made' });
+  data.runId = runId;
+
+  let guard;
+  try { guard = writeGuard({ env, configPath, tierFlags, dryRun, cwd }); } catch (e) { return done(EXIT.HARNESS, { error: e.message }); }
+  const projectDir = env.CLAUDE_PROJECT_DIR || '';
+  const led = (() => { try { return enabledLedger({ configPath: guard.file, env, now }); } catch { return null; } })();
+  const stage = (name, code) => data.stages.push({ stage: name, code });
+  const warn = (m) => data.warnings.push(m);
+
+  let haltRecorded = false;
+  const halted = (where) => {
+    const h = haltSource({ env, configFile: guard.file, projectDir, cwd });
+    if (!h) return false;
+    if (!haltRecorded && led) { haltRecorded = true; try { led.ledger.audit(runId, 'halt', { source: h.source, program: 'launch.js' }); } catch (e) { warn(`ledger: ${e.message}`); } }
+    data.halted = where;
+    return true;
+  };
+
+  // 1. the kill switch comes before everything, the ledger second
+  if (halted('start')) return done(EXIT.HALTED);
+  if (!led) return done(EXIT.HARNESS, { error: 'the launcher needs the run ledger: add a `ledger` block to qa-config.json' });
+
+  const tierOf = (actions) => strictest(actions.map((a) => guard.tiers.actions[a].effective));
+  const childEnv = (extra = {}) => {
+    const e = { ...env, QA_AUTONOMOUS: '1', QA_CONTEXT_MODE: 'config', QA_RUN_ID: runId, ...(projectDir ? { CLAUDE_PROJECT_DIR: projectDir } : {}) };
+    delete e.QA_SLACK_WEBHOOK; // only report.js is given it, and only when it is to post
+    delete e.QA_TIERS; delete e.QA_DRY_RUN;
+    const flags = Object.entries(guard.flags).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${k}=${v}`).join(',');
+    if (flags) e.QA_TIERS = flags;
+    if (guard.dryRun) e.QA_DRY_RUN = '1';
+    return { ...e, ...extra };
+  };
+  const script = (...p) => path.join(repoRoot, 'scripts', ...p);
+  const node = (name, file, args, opts = {}) => exec('node', [file, ...args], { env: childEnv(opts.env), cwd, timeoutMs: opts.timeoutMs }).then((r) => { stage(name, r.code); return r; });
+  const cfg = ['--config', guard.file];
+  const ticket = kind === 'ticket' ? id : kind === 'pr' ? `pr-${id}` : undefined;
+
+  // 2. preflight
+  const pre = await exec('bash', [script('preflight.sh'), ...cfg, ...(skipNetwork ? ['--skip-network'] : [])], { env: childEnv(), cwd, timeoutMs: 120000 });
+  stage('preflight', pre.code);
+  if (pre.code !== 0) return done(EXIT.HARNESS, { error: `preflight failed: ${String(pre.stdout || pre.stderr).trim().split('\n').slice(-3).join(' | ').slice(0, 300)}` });
+
+  // 3. may a run start, and with what limits
+  const chk = await node('budget-check', script('ledger', 'cli.js'), ['budget-check', ...cfg, ...(ticket ? ['--ticket', ticket] : [])]);
+  if (chk.code === 4) return done(EXIT.REFUSED, { error: 'the run was refused', reasons: (parseDoc(chk.stdout) || {}).data ? parseDoc(chk.stdout).data.reasons : undefined });
+  if (chk.code !== 0) return done(EXIT.HARNESS, { error: 'the budget check failed' });
+  const limits = (((parseDoc(chk.stdout) || {}).data || {}).limits) || {};
+  const sessionCap = Number.isFinite(limits.maxCostUsd) && limits.maxCostUsd > 0 ? limits.maxCostUsd : DEFAULT_SESSION_USD;
+
+  // 4. the code stages. A green run ends here, with no model.
+  if (halted('before-orchestrate')) return done(EXIT.HALTED);
+  const healAuto = tierOf(['healTests']) === 'auto';
+  const orch = await node('orchestrate', script('triage', 'orchestrate.js'), [...cfg, '--run-id', runId, ...(ticket ? ['--ticket', ticket] : []), healAuto ? '--heal' : '--no-heal', ...runFlags]);
+  const odoc = parseDoc(orch.stdout);
+  if (orch.code === 4) return done(EXIT.REFUSED, { error: 'the run was refused: a lock or a cooldown' });
+  if (orch.code !== 0 && orch.code !== 5) return done(EXIT.HARNESS, { error: `the run could not be completed (orchestrate.js exit ${orch.code})` });
+  if (!odoc || !odoc.data) return done(EXIT.HARNESS, { error: 'orchestrate.js printed no result' });
+  const result = odoc.data;
+  let code = orch.code === 5 ? EXIT.BUDGET : result.status === 'green' ? EXIT.PASS : EXIT.FAILED;
+  if (orch.code === 5) data.complete = false;
+  const spent = { costUsd: null, turns: null };
+  let stop = null; // 'halted' | 'harness' | 'budget'
+
+  const planFile = result.files && typeof result.files.plan === 'string' ? result.files.plan : null;
+  if (orch.code === 0 && result.status !== 'green' && planFile) {
+    let plan = null;
+    try { plan = readJson(planFile, { unwrap: true }); } catch (e) { warn(`the plan could not be read: ${e.message}`); }
+    if (plan && plan.runId !== runId) { warn(`the plan is for run ${JSON.stringify(String(plan.runId).slice(0, 60))}, not this run: it is not acted on`); plan = null; stop = 'harness'; }
+    const steps = plan && Array.isArray(plan.actions) ? plan.actions.filter((a) => a && typeof a === 'object' && own(STEP_OP, a.step)) : [];
+    const tiered = steps.map((a) => ({ action: a, tier: tierOf(own(STEP_ACTIONS, a.step)) }));
+    const draftable = tiered.filter((t) => own(STEP_OP, t.action.step) === 'create-bug' && t.tier !== 'off' && TOKEN.test(String(t.action.token)));
+    const draftsDir = path.join(path.dirname(planFile), 'drafts');
+    // a fresh folder every run: a draft left by an earlier run (or a link put where the folder goes) is never read as this run's
+    fs.rmSync(draftsDir, { recursive: true, force: true });
+    fs.mkdirSync(draftsDir, { recursive: true, mode: 0o700 });
+
+    // 5. words, if a step needs them
+    if (draftable.length) {
+      if (halted('before-draft')) stop = 'halted';
+      else {
+        const requests = draftable.slice(0, MAX_REQUESTS).map((t) => ({ token: t.action.token, test: t.action.test, class: t.action.class, evidence: t.action.evidence }));
+        const args = buildClaudeArgs({ maxBudgetUsd: sessionCap, model: chooseModel('draft') });
+        assertSafeArgs(args);
+        let r;
+        try { r = await exec(claudeBin, args, { env: modelEnv(childEnv()), cwd: repoRoot, input: draftPrompt(requests), timeoutMs: 600000 }); } catch (e) { r = { code: 1, stdout: '', stderr: e.message }; }
+        stage('draft', r.code);
+        const s = parseSession(r.stdout);
+        spent.costUsd = s.costUsd; spent.turns = s.turns;
+        if (s.stop) { stop = 'budget'; data.complete = false; warn(`the model session stopped at its ${s.stop} cap`); }
+        else if (!s.ok) warn(`the model session gave no drafts: ${s.error || String(r.stderr).split('\n')[0] || `exit ${r.code}`}`.slice(0, 300));
+        else {
+          const parsed = parseDrafts(s.drafts, new Set(requests.map((q) => q.token)));
+          if (parsed.dropped) warn(`${parsed.dropped} draft(s) were dropped (not asked for, or the wrong shape)`);
+          for (const [token, draft] of Object.entries(parsed.drafts)) fs.writeFileSync(path.join(draftsDir, `${token}.json`), JSON.stringify(draft), { mode: 0o600 });
+        }
+      }
+    }
+
+    // 6. act, then propose
+    const planArgs = ['--plan', planFile, '--drafts-dir', draftsDir, ...cfg];
+    if (!stop && tiered.some((t) => t.tier === 'auto')) {
+      if (halted('before-act')) stop = 'halted';
+      else {
+        const a = await node('act', script('autonomy', 'act.js'), planArgs);
+        if (a.code === 3) stop = 'halted'; else if (a.code === 2) stop = 'harness'; else if (a.code !== 0 && a.code !== 1) { stop = 'harness'; warn(`act.js exit ${a.code}`); } else if (a.code === 1) warn('act.js: a step failed (see its output in the audit log)');
+      }
+    }
+    if (!stop && tiered.some((t) => t.tier === 'propose')) {
+      if (halted('before-propose')) stop = 'halted';
+      else {
+        const p = await node('propose', script('autonomy', 'propose.js'), planArgs);
+        if (p.code === 3) stop = 'halted'; else if (p.code !== 0) { stop = 'harness'; warn(`propose.js exit ${p.code}`); }
+      }
+    }
+  }
+
+  // 7. a kept heal, at healTests=auto
+  const heal = result.heal;
+  if (!stop && orch.code === 0 && healAuto && heal && heal.status === 'healed' && typeof heal.branch === 'string' && heal.branch.length <= 100 && HEAL_BRANCH.test(heal.branch) && !heal.branch.includes('..')) {
+    if (halted('before-publish')) stop = 'halted';
+    else {
+      const p = await node('publish-heal', script('autonomy', 'publish-heal.js'), ['--branch', heal.branch, '--cwd', cwdFrom(runFlags, cwd), '--run-id', runId, ...cfg]);
+      if (p.code === 3) stop = 'halted'; else if (p.code === 2) stop = 'harness'; else if (p.code !== 0) warn(`publish-heal.js refused or failed (exit ${p.code}): the heal stays a local branch`);
+    }
+  }
+
+  // 8. the summary and what the run spent. Neither writes to a tracker; Slack is a post, so it follows the tier and the halt
+  if (!stop && halted('before-report')) stop = 'halted';
+  const slack = !stop && !guard.dryRun && tierOf(['postResults']) === 'auto' && typeof env.QA_SLACK_WEBHOOK === 'string' && env.QA_SLACK_WEBHOOK;
+  const rep = await node('report', script('report.js'), ['--run-id', runId, ...cfg, ...(slack ? ['--slack-only-failures'] : [])], { env: slack ? { QA_SLACK_WEBHOOK: env.QA_SLACK_WEBHOOK } : {} });
+  if (rep.code !== 0) warn(`report.js exit ${rep.code}`);
+  const spend = ['budget-record', '--run-id', runId, ...cfg, '--wall-clock-ms', String(Math.max(0, now() - startedAt)), ...(spent.costUsd !== null ? ['--cost-usd', String(spent.costUsd)] : []), ...(spent.turns !== null ? ['--turns', String(spent.turns)] : [])];
+  const rec = await node('budget-record', script('ledger', 'cli.js'), spend);
+  if (rec.code !== 0) warn(`budget-record exit ${rec.code}`);
+
+  if (stop === 'halted') return done(EXIT.HALTED, { complete: false });
+  if (stop === 'harness') return done(EXIT.HARNESS, { complete: false });
+  if (stop === 'budget') return done(EXIT.BUDGET, { complete: false });
+  return done(code);
+}
+
+// A child process, with its output buffered (capped) and a timeout that kills it; the model session gets its prompt on stdin.
+function realExec(file, args, { env, cwd, input, timeoutMs = 300000 } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(file, args, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const MAX = 20 * 1024 * 1024;
+    let out = ''; let err = ''; let over = false;
+    const timer = setTimeout(() => { over = true; child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 5000).unref(); }, timeoutMs);
+    child.stdout.on('data', (d) => { if (out.length < MAX) out += d; });
+    child.stderr.on('data', (d) => { if (err.length < MAX) err += d; });
+    child.on('error', (e) => { clearTimeout(timer); resolve({ code: 127, stdout: out, stderr: `${err}${e.message}` }); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code: over ? 124 : code === null ? 1 : code, stdout: out, stderr: err }); });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input || '');
+  });
+}
+
+async function main({ argv = process.argv.slice(2), env = process.env, stdout = process.stdout, stderr = process.stderr, exec = realExec, now = Date.now } = {}) {
+  const out = jsonPrinter(stdout);
+  try {
+    if (!argv.length || argv[0] === '-h' || argv[0] === '--help') {
+      stderr.write('Usage: launch.js <ticket ID | pr N | nightly> [--config P] [--tier action=tier ...] [--dry-run] [--skip-network] [-- <flags for orchestrate.js>]\n');
+      return argv.length ? 0 : EXIT.HARNESS;
+    }
+    const at = argv.indexOf('--');
+    const head = at < 0 ? argv : argv.slice(0, at);
+    const rest = at < 0 ? [] : argv.slice(at);
+    // the table is the one place that says which options exist (and what the drift checks read); a value that looks like a flag is refused, so `--config --dry-run` cannot swallow it
+    const o = parseFlags(head, FLAGS, { positionals: true, strictValues: true });
+    const positional = o._; const tiers = o.tiers || []; const config = o.config; const dryRun = o.dryRun === true; const skipNetwork = o.skipNetwork === true;
+    const { kind, id, runFlags } = parseArgs([...positional, ...rest]);
+    const repoRoot = path.resolve(__dirname, '..', '..');
+    const r = await launch({ kind, id, runFlags, env, repoRoot, configPath: config, tierFlags: parseTierFlags(tiers), dryRun, skipNetwork, exec, now });
+    out({ ok: r.code === EXIT.PASS || r.code === EXIT.FAILED, data: r.data });
+    return r.code;
+  } catch (err) {
+    if (err && err.isUsage) { stderr.write(`launch.js: ${err.message}\n`); return EXIT.HARNESS; }
+    out({ ok: false, error: { code: err.code || 'UNEXPECTED', message: err.message } });
+    return EXIT.HARNESS;
+  }
+}
+
+if (require.main === module) main().then((code) => { process.exitCode = code; });
+
+module.exports = { main, launch, parseArgs, validate, modelEnv, cwdFrom, EXIT, FLAGS, realExec };

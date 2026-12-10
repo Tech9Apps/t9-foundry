@@ -155,6 +155,8 @@ const SCRIPTS = [
   { id: 'approve', suffix: 'scripts/autonomy/approve.js', base: 'approve.js' },
   { id: 'act', suffix: 'scripts/autonomy/act.js', base: 'act.js' },
   { id: 'publish-heal', suffix: 'scripts/autonomy/publish-heal.js', base: 'publish-heal.js' },
+  { id: 'launch', suffix: 'scripts/autonomy/launch.js', base: 'launch.js' },
+  { id: 'launch', suffix: 'scripts/run-autonomous.sh', base: 'run-autonomous.sh' },
 ];
 const TRACKER_VALUE_FLAGS = new Set(['--input', '--input-file', '--source', '--config', '--base-url', '--timeout-ms', '--context-file', '--ledger-dir', '--run-id']);
 const POST_TESTS_VALUE_FLAGS = new Set(['--parent', '--cases', '--keys-file', '--only', '--ledger-dir', '--run-id', '--source', '--config', '--base-url', '--timeout-ms']);
@@ -223,6 +225,8 @@ const finding = (actions, program, op, extra = {}) => ({ actions, program, op, .
 function classifyScript(script, args, out) {
   const known = (actions, op) => out.push(finding(actions, script.id, op));
   // An approval is a person's decision about a proposal. A model that could run it would be approving its own proposals, so no tier allows it, not even `auto`.
+  // A run is started by a person or a trigger (CI). A model session that could start one could start it with other tiers, other flags, or as a way round a halt that ends this one.
+  if (script.id === 'launch') { out.push(finding([], script.id, 'launch', { deny: 'launcher' })); return; }
   if (script.id === 'approve') { out.push(finding([], script.id, 'approve', { deny: 'approval' })); return; }
   if (script.id === 'tracker-cli') {
     const op = positionals(args, TRACKER_VALUE_FLAGS)[0];
@@ -368,6 +372,8 @@ function classifyShell(program, rest, out, depth) {
     return;
   }
   const pos = positionals(rest, new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file']));
+  if (pos.some((w) => /[*?[]/.test(w))) { out.push(finding([], program, 'glob', { deny: 'unresolved' })); return; } // bash scripts/run-aut*.sh: the file that runs cannot be read from the command
+  if (pos.some((w) => { const sc = scriptFor(w); return sc && sc.id === 'launch'; })) { out.push(finding([], program, 'launch', { deny: 'launcher' })); return; } // bash scripts/run-autonomous.sh
   // commands from a pipe, a here-string, a process substitution or a file redirected in (`bash <<< "..."`, `bash <(...)`, `bash /dev/stdin`) are never seen by this gate
   if (pos.length === 0 || rest.includes('-s') || rest.some((w) => /^\d*</.test(w)) || pos.some((w) => isDynamic(w) || STDIN_SCRIPT.test(w))) out.push(finding([], program, 'stdin', { deny: 'stdin-shell' }));
 }
@@ -492,14 +498,17 @@ function classifyWords(words, out, depth, lenient = false, flat = false) {
   const cmd = normalizeProject(w[0]);
   const script = scriptFor(cmd);
   const rest = stripRedirects(w.slice(1));
-  if (script && /\.js$/i.test(cmd)) { classifyScript(script, rest, out); return; } // a script run directly (it carries a shebang)
+  if (script && /\.(js|sh)$/i.test(cmd)) { classifyScript(script, rest, out); return; } // a script run directly (it carries a shebang)
   if (isDynamic(cmd)) { if (!lenient) out.push(finding([], 'command', 'name', { deny: 'unresolved' })); return; }
   const program = path.posix.basename(cmd);
   const touched = touchesProtected(program, w);
   if (touched) { out.push(finding([], program, touched === 'protected' ? 'protected' : 'path', { deny: touched })); return; }
   if (SHELLS.has(program)) classifyShell(program, rest, out, depth);
   else if (program === 'eval') walk(rest.join(' '), depth + 1, out);
-  else if (program === 'source' || program === '.') { if (rest.some((a) => isDynamic(a) || STDIN_SCRIPT.test(a))) out.push(finding([], program, 'stdin', { deny: 'stdin-shell' })); }
+  else if (program === 'source' || program === '.') {
+    if (rest.some((a) => isDynamic(a) || STDIN_SCRIPT.test(a))) out.push(finding([], program, 'stdin', { deny: 'stdin-shell' }));
+    else if (rest.some((a) => { const sc = scriptFor(a); return sc && sc.id === 'launch'; })) out.push(finding([], program, 'launch', { deny: 'launcher' })); // source scripts/run-autonomous.sh
+  }
   else if (NODE_LIKE.has(program)) classifyNode(program, rest, out, lenient);
   else if (program === 'gh') classifyGh(rest, out);
   else if (program === 'git') classifyGit(rest, out);
@@ -546,6 +555,9 @@ const deny = (code, reason, extra = {}) => ({ decision: 'deny', code, reason, au
 const hashOf = (command) => crypto.createHash('sha256').update(String(command)).digest('hex').slice(0, 16);
 const actionLabel = (f) => (f.actions.length ? f.actions.join('+') : 'unmapped');
 
+// A dry run only ever tightens, so every plausible spelling of "yes" counts.
+const dryRunOn = (v) => /^(1|true|yes|on)$/i.test(String(v || '').trim());
+
 function haltSource({ env, configFile, projectDir, cwd }) {
   if (env.QA_KILL === '1') return { source: 'env', where: 'QA_KILL=1' };
   // Every place a person could have put it counts: next to the config in use, in the project, and where the command runs. A halt that has to be put in the one right place
@@ -585,7 +597,7 @@ function decide({ command, env = process.env, configPath, cwd = process.cwd() } 
     const config = autonomyConfig({ configPath: configFile, env: {} });
     let flags = {};
     if (env.QA_TIERS) flags = parseTierFlags(env.QA_TIERS.split(',').map((s) => s.trim()).filter(Boolean));
-    resolved = resolve({ config, tierFlags: flags, dryRun: env.QA_DRY_RUN === '1' });
+    resolved = resolve({ config, tierFlags: flags, dryRun: dryRunOn(env.QA_DRY_RUN) });
   } catch (e) { return deny('BAD_TIERS', `BLOCKED by the tier gate: ${e.message}. In an autonomous run the gate fails closed.`); }
 
   // 3. what the command is
@@ -613,6 +625,9 @@ function decide({ command, env = process.env, configPath, cwd = process.cwd() } 
     } else if (f.deny === 'unresolved-path') {
       code = 'UNRESOLVED_PATH';
       why = `${f.program} changes files and was given a path this gate cannot check (a variable, a glob, or a relative path after cd), so it might reach qa-config.json, the kill switch, the ledger or the harness itself. Write the path out in full`;
+    } else if (f.deny === 'launcher') {
+      code = 'LAUNCHER';
+      why = 'starting an autonomous run (scripts/run-autonomous.sh, scripts/autonomy/launch.js) is for a person or a trigger, never for a run: it could choose its own tiers and flags, or start a run that outlives a halt';
     } else if (f.deny === 'approval') {
       code = 'APPROVAL';
       why = 'approving a proposal is a person\'s decision (scripts/autonomy/approve.js, run in a terminal): an autonomous run proposes and never approves, whatever its tiers';
@@ -707,4 +722,4 @@ if (require.main === module) {
   process.stdout.write(result.decision === 'allow' ? 'allow\n' : `deny\n${result.reason}\n`);
 }
 
-module.exports = { classifyCommand, decide, decideFile, record, scan, main, haltSource, ACTIONS, TIERS };
+module.exports = { classifyCommand, decide, decideFile, record, scan, main, haltSource, dryRunOn, ACTIONS, TIERS };

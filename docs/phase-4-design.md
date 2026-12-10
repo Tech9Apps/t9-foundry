@@ -490,3 +490,48 @@ Written as the build goes, below the plan, which is left as it was.
 - **Limits.** `publish-heal.js` publishes what the ledger says a heal kept; the ledger is a plain file, protected from the model's tools by the slice 2 and 3 rules but not from
   a script the model could run. A commit added to a heal branch after `heal.js` kept it is not published (the ledger holds the kept commit); the pull request is still where a person reads what was changed.
   Nothing here has run against a real GitHub: `gh` is a fake in the tests, git is real against a local bare remote.
+
+### Slice 5: the launcher (`run-autonomous.sh`, `launch.js`) and the headless session
+
+- **Where the logic is.** `scripts/run-autonomous.sh <ticket ID | pr N | nightly> [--config P] [--tier a=t] [--dry-run] [--skip-network] [-- orchestrate flags]` is a thin wrapper: it sets
+  `QA_AUTONOMOUS=1` and `QA_CONTEXT_MODE=config` (whatever the caller's environment said) and runs `scripts/autonomy/launch.js`. `launch(...)` takes an injected `exec`, so a test sees
+  every child process, its arguments and its environment, and no test starts a real one.
+- **The order.** The kill switch; the project's config and ledger (a run with no ledger cannot tell a repeat from a new write: exit 2); `preflight.sh`; `ledger budget-check` (a lock or a
+  cooldown: exit 4); `orchestrate.js` (**code**: a green run, or a run with nothing to plan, starts no model); one model session if a step needs words; `act.js` for the steps at `auto`, then
+  `propose.js` for those at `propose` (each only if there is something for it); `publish-heal.js` for a kept heal at `healTests=auto`; `report.js`; `ledger budget-record`. The kill switch is
+  looked at again before every stage that can write. A `HALTED` stage ends the run with exit 3, and the spend is still recorded.
+- **What each child is given.** `QA_AUTONOMOUS=1`, `QA_CONTEXT_MODE=config`, `QA_RUN_ID`, and the tiers this run was asked for as `QA_TIERS` (flags merged with the caller's, stricter wins) and
+  `QA_DRY_RUN`, so every script resolves the same tiers the launcher did. `QA_SLACK_WEBHOOK` is given to `report.js` alone, and only when it is to post. Self-heal (`--heal`) is asked for only at
+  `healTests=auto`; otherwise `--no-heal`. A launcher-owned flag (`--heal`, `--run-id`, `--ticket`, `--config`, `--ledger-dir`, `--no-plan`, `--out`) cannot be smuggled in with the run flags.
+- **The headless session is stricter than the design said.** The design called for an explicit, short allow-list. It is **no tools at all** (`--tools ""`), plus `--disable-slash-commands`,
+  `--strict-mcp-config`, `--no-session-persistence`, a `--max-budget-usd` that is always set (the project's `budget.maxCostUsd`, or $1 when it set none: there is no uncapped session), and
+  `--json-schema`. The session is shown the failures (as text, marked untrusted, capped in size and stripped of control characters) and answers with JSON drafts; **code** writes each draft to
+  `<out>/drafts/<token>.json` after checking it (only a token it was asked about, once, a title and body of sane size, only the fields a draft may carry). So a failure text that tells the model to
+  do something has nothing to do it with, and nothing in this stage depends on a hook being loaded.
+- **Why that, and not an allow-list: two findings from the installed CLI (2.1.294).** (1) In a workspace the CLI has not trusted, headless mode prints "Ignoring N permissions.allow entries from
+  .claude/settings.json" and may not load the project's hooks either; a design that needed an allow-list or the gate inside the model's session would pass an interactive trial and be wrong in CI.
+  (2) `--bare` skips hooks. `buildClaudeArgs` never builds it, `assertSafeArgs` refuses it, any flag that skips permission checks, `--allowedTools`, and a session that has not had its tools taken away,
+  and a bats test greps the launcher and wrapper for all of them. The tier gate, the production guard and the preflight wiring check remain, for the commands a person's own session runs.
+- **`--max-turns` is not verified and is not passed.** It could not be tried from the session that built this: the CLI's login had expired ("Failed to authenticate"), so no model call was made and
+  nothing was spent. `buildClaudeArgs` passes it only when told it was verified (`turnsVerified`); until then the cost cap, the wall-clock budget (Phase 3) and the empty tool set are the caps, and
+  `budget.maxTurns` is recorded and not enforced. **To do before the first real `auto` run:** one live session to confirm `--max-turns`, `--tools ""`, `--json-schema` and that the result carries
+  `structured_output` (the parser also accepts the answer as JSON text in `result`).
+- **Exit codes:** 0 passed or nothing to do; 1 tests failed (triaged, acted on or proposed per tier); 2 harness error (preflight, a bad flag, no ledger, `act.js` or `propose.js` could not run);
+  3 halted; 4 refused to start; 5 stopped by a budget (a wall clock, or the session's cost cap), with `complete: false`. A failed step inside `act.js`, or a refusal by `publish-heal.js`, is a warning
+  in the output, not a harness error: the run still reports.
+- **The gate:** `launch.js` and `run-autonomous.sh` are denied to a model session (`LAUNCHER`), in every spelling the classifier knows (`node`, `bash`, `sh`, direct, after a `cd`, inside `bash -c`), at every
+  tier: a model that could start a run could choose its own tiers, or start one that outlives a halt. Reading the file is not running it.
+- **Preflight** (autonomous runs only) now checks that the production guard and the tier gate are wired for Bash, and the tier gate for file writes, in `.claude/settings.json`, that the hook files
+  exist, and that the ledger directory is writable.
+- **Not in this slice, and said plainly:** posting the run summary to the **ticket** at `postResults=auto` (Slack is wired, through `report.js --slack-only-failures`); the `chooseModel(stage)` hook
+  exists and returns nothing, so the agents' current models are used (the model-routing design plugs in there); real CI triggers (slice 6). Nothing was run against a real tracker, GitHub, or `claude`.
+
+**What the slice 5 review changed (an independent read, every item reproduced before it was fixed).**
+
+- The gate also denies `source`/`.` of a launch script, and any glob in a shell's operands (`bash scripts/run-aut*.sh`): the file that would run cannot be read from the command.
+- Preflight's wiring check is exact: the tool is a member of the matcher (not a substring), the hook is `type: command` with no `if`, the command is the shipped `bash "$CLAUDE_PROJECT_DIR/hooks/<name>.sh"`, and `disableAllHooks` is NO-GO. `echo tier-guard.sh`, a trailing `|| true`, a `.bak` file and a `BashOutput` matcher no longer count as wired.
+- A model's draft is dropped if it carries another failure's fingerprint token (plan.js decides "a bug already exists" by finding a token in its text), any `qa-harness-` marker, an image or fetching markup, or an `@everyone`/`@channel`/`@here` mention; a title has its control characters removed. The answer is parsed without a regex and not at all above 200 KB.
+- A halt seen before the report ends the run as exit 3 (it had been a pass-shaped exit 1); the plan must be this run's own; the drafts folder is made fresh for every run (a stale draft, or a link planted where the folder goes, is never read); a heal is published from orchestrate's `--cwd`, only after a complete run (orchestrate exit 0), and never from a branch with `..` in it.
+- The model session gets a short environment: its login and proxy settings and the run's own `QA_*`, no tracker token, cloud key (unless it is told to use that cloud) or webhook.
+- `assertSafeArgs` refuses a second `--tools`, `--tools=...`, `--AllowedTools` in any case, and the flags that widen reach (`--settings`, `--mcp-config`, `--add-dir`, `--setting-sources`, `--plugin-dir`, `--agents`); a cost cap above $1000 is refused. `QA_DRY_RUN` accepts `1/true/yes/on` (it can only tighten).
+- **Left as is, on purpose:** the gate matches `launch.js` and `run-autonomous.sh` by file name anywhere, so a different project's `launch.js` run by a model is also denied (a false deny, never a false allow); `node -e "require('launch.js')"` and `make`/`npm run` wrappers are the same class as the gate's existing `node -e` limit, documented in slice 2.

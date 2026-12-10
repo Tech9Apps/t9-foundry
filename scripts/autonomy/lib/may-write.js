@@ -12,7 +12,7 @@ const fs = require('fs');
 const { findConfig } = require('../../tracker/lib/connect');
 const { codedError } = require('../../lib/cli');
 const { autonomyConfig, parseTierFlags, resolve, looseness } = require('./tiers');
-const { haltSource } = require('../../../hooks/lib/tier-guard');
+const { haltSource, dryRunOn } = require('../../../hooks/lib/tier-guard');
 
 const stricter = (a, b) => (looseness(a) <= looseness(b) ? a : b);
 const strictest = (list) => list.reduce(stricter, 'auto');
@@ -24,7 +24,7 @@ function writeGuard({ env = process.env, configPath, tierFlags = {}, dryRun = fa
   const fromEnv = env.QA_TIERS ? parseTierFlags(env.QA_TIERS.split(',').map((s) => s.trim()).filter(Boolean)) : {};
   const flags = { ...fromEnv };
   for (const [action, tier] of Object.entries(tierFlags)) flags[action] = Object.hasOwn(flags, action) ? stricter(flags[action], tier) : tier;
-  const tiers = resolve({ config, tierFlags: flags, dryRun: dryRun === true || env.QA_DRY_RUN === '1' });
+  const tiers = resolve({ config, tierFlags: flags, dryRun: dryRun === true || dryRunOn(env.QA_DRY_RUN) });
 
   function check(actions) {
     const halted = haltSource({ env, configFile: file, projectDir: env.CLAUDE_PROJECT_DIR || '', cwd });
@@ -39,7 +39,8 @@ function writeGuard({ env = process.env, configPath, tierFlags = {}, dryRun = fa
     if (tier !== 'auto') return { ok: false, code: `TIER_${tier.toUpperCase()}`, tier, reason: `the tier is ${tier}, and only auto writes` };
     return { ok: true, tier };
   }
-  return { file, tiers, check };
+  // flags and dryRun are what a launcher hands on to the scripts it starts (QA_TIERS, QA_DRY_RUN), so they resolve to the same tiers it did
+  return { file, tiers, check, flags, dryRun: dryRun === true || dryRunOn(env.QA_DRY_RUN) };
 }
 
 module.exports = { writeGuard, strictest };

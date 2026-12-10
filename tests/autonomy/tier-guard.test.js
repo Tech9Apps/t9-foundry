@@ -427,6 +427,22 @@ describe('the decision', () => {
     for (const c of ['node scripts/autonomy/propose.js --plan plan.json', 'node scripts/autonomy/propose.js --plan plan.json --drafts-dir drafts --tier fileBug=off']) assert.deepEqual(shape(c), [], c);
   });
 
+  test('starting a run is a person\'s or a trigger\'s act: the launcher is denied at every tier, in every spelling, so a model session cannot start another run', () => {
+    const all = { actions: { draftTests: 'auto', postTests: 'auto', postResults: 'auto', fileBug: 'auto', healTests: 'auto' } };
+    for (const c of ['node scripts/autonomy/launch.js nightly', 'node "$CLAUDE_PROJECT_DIR/scripts/autonomy/launch.js" ticket ABC-1', 'node ./Scripts/Autonomy/Launch nightly', 'cd scripts/autonomy && node launch.js nightly',
+      'bash scripts/run-autonomous.sh nightly', 'sh ./scripts/run-autonomous.sh pr 4', 'scripts/run-autonomous.sh nightly', './scripts/run-autonomous.sh nightly', 'bash -c "scripts/run-autonomous.sh nightly"', 'cd scripts && ./run-autonomous.sh nightly',
+      'QA_KILL= bash scripts/run-autonomous.sh nightly', 'node scripts/autonomy/launch.js --help']) {
+      const r = gate(c, { autonomy: all });
+      assert.equal(r.decision, 'deny', c);
+      assert.equal(r.code, 'LAUNCHER', c);
+    }
+    for (const c of ['source scripts/run-autonomous.sh nightly', '. scripts/run-autonomous.sh nightly', "bash -c 'source scripts/run-autonomous.sh nightly'", "sh -c '. scripts/run-autonomous.sh'", 'bash scripts/run-aut*.sh nightly', 'bash scripts/run-[a]utonomous.sh', 'bash scripts/run-autonomous.s?', 'source ./scripts/autonomy/launch.js']) {
+      assert.equal(gate(c, { autonomy: all }).decision, 'deny', c);
+    }
+    assert.equal(gate('cat scripts/run-autonomous.sh', { autonomy: all }).decision, 'allow', 'reading it is not running it');
+    assert.equal(gate('grep launch scripts/autonomy/launch.js', { autonomy: all }).decision, 'allow');
+  });
+
   test('a ledger the project moved out of .qa-ledger is protected too: the audit log is what an approval trusts', () => {
     const config = cfg({ ledger: { dir: 'runs-ledger' } });
     for (const c of ['rm -rf runs-ledger', 'echo x > runs-ledger/audit.jsonl', 'tee runs-ledger/proposals/r/1.json', `rm ${path.join(work, 'runs-ledger', 'audit.jsonl')}`, 'mv runs-ledger elsewhere', 'cp x runs-ledger/audit.jsonl', 'rm ./runs-ledger/../runs-ledger/audit.jsonl']) {
