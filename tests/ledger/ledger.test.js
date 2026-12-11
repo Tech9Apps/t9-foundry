@@ -63,6 +63,11 @@ describe('records', () => {
       'action.claimed': { key: 'k', step: 'file-bug', target: 't' }, 'action.done': { key: 'k', id: '7', url: 'https://x', deduplicated: false }, 'action.failed': { key: 'k', code: 'HTTP_500', message: 'm' },
       'heal.begin': { branch: 'qa/heal-1', baseSha: 'abc' }, 'heal.end': { branch: 'qa/heal-1', outcome: 'kept' }, budget: { wallClockMs: 10, exceeded: 'wall clock' }, 'run.end': { exit: 1, complete: false, counts: { failed: 2 } },
       'lock.stolen': { scope: 'env:x', reason: 'it expired', previousRunId: 'old', previousPid: 9 },
+      'gate.allow': { action: 'fileBug', tier: 'auto', program: 'gh', op: 'issue create', commandHash: '0123456789abcdef' },
+      'gate.deny': { action: 'healTests', tier: 'propose', reason: 'TIER_PROPOSE', program: 'heal', commandHash: '0123456789abcdef' },
+      halt: { source: 'file', action: 'fileBug', program: 'gh' },
+      proposal: { n: 1, op: 'create-bug', key: 'fp-1-run', planHash: '0123456789abcdef', inputHash: '0123456789abcdef', expiresAt: '2026-01-09T00:00:00.000Z' },
+      approval: { n: 1, decision: 'approved', key: 'fp-1-run', inputHash: '0123456789abcdef', by: 'jo' },
       warning: { message: 'the tracker search could not see everything' },
     };
     assert.deepEqual(Object.keys(sample).sort(), Object.keys(TYPES).sort(), 'the sample covers every type');

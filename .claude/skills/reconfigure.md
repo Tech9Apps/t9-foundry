@@ -29,6 +29,7 @@ pattern", "change my test framework", "update the repo", "/reconfigure"
    4. Test framework              — current: {testFramework.type or "not set"}
    5. Production URL patterns     — current: {productionProtection.prodUrlPatterns}
    6. Data management strategy    — current: {dataManagement.strategy or "not set"}
+   7. Autonomy tiers              — current: {autonomy.actions, or "not set (every action is a proposal)"}
    ```
 
    Wait for the engineer's selection before proceeding.
@@ -89,6 +90,13 @@ pattern", "change my test framework", "update the repo", "/reconfigure"
      - `tag-cleanup` — tag all created records with a run ID; delete by tag after the run
      - `api-teardown` — explicit DELETE calls in teardown hooks
    - Write with `jq`.
+
+   ### 7. Autonomy tiers
+   - Show the current tier of each action (`draftTests`, `postTests`, `postResults`, `fileBug`, `healTests`); an action not listed is `propose`. Explain the three tiers in one line each: `off` never, `propose` writes a proposal for a person to approve and nothing remote, `auto` does it and audits it.
+   - Ask which action to change and to which tier. **Never move more than one action to `auto` in one pass**, and never set `auto` for an action unless the engineer says they have read this project's proposals (`.qa-ledger/proposals/`) and the first live run in `docs/autonomy.md` is done. Moving an action to `propose` or `off` needs no such check.
+   - `dryRun: true` makes every `auto` behave as `propose`; offer it when moving an action to `auto`.
+   - Write with `jq`, creating the block if it is missing: `jq '.autonomy.actions.fileBug = "propose"' qa-config.json > qa-config.tmp && mv qa-config.tmp qa-config.json`
+   - Run `QA_AUTONOMOUS=1 bash scripts/preflight.sh` and show any `autonomy` problem it reports.
 
 4. **Confirm the change**
    Read the updated field back from `qa-config.json` and display it:

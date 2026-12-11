@@ -51,11 +51,20 @@ const TYPES = {
   'action.done': { key: 'string', id: 'string?', url: 'string?', deduplicated: 'boolean?' },
   'action.failed': { key: 'string', code: 'string', message: 'string?' },
   'heal.begin': { branch: 'string', baseSha: 'string', tokens: 'array?' },
-  'heal.end': { branch: 'string', outcome: ['kept', 'reverted', 'interrupted'] },
+  // commit and root are what publish-heal.js holds a kept branch to: the tip heal.js left it at, and the repository (its real top-level path) it was made in
+  'heal.end': { branch: 'string', outcome: ['kept', 'reverted', 'interrupted'], commit: 'string?', root: 'string?' },
   budget: { wallClockMs: 'number?', turns: 'number?', costUsd: 'number?', exceeded: 'string?' },
   warning: { message: 'string' },
   'run.end': { exit: 'number', complete: 'boolean', counts: 'object?' },
   'lock.stolen': { scope: 'string', reason: 'string', previousRunId: 'string?', previousPid: 'number?' },
+  // Phase 4, the tier gate (hooks/lib/tier-guard.js), all in audit.jsonl. They hold a hash of the command and never the command, which can carry a secret.
+  'gate.allow': { action: 'string', tier: 'string', program: 'string', op: 'string?', commandHash: 'string' },
+  'gate.deny': { action: 'string', tier: 'string?', reason: 'string', program: 'string', op: 'string?', commandHash: 'string' },
+  halt: { source: ['env', 'file'], action: 'string?', program: 'string?' },
+  // Phase 4, proposals (scripts/autonomy/propose.js and approve.js), in audit.jsonl. approve.js believes these records, not the proposal files: a file with no
+  // matching `proposal` record is forged, and the hashes bind the input, the key and the operation to what propose.js wrote. They hold hashes, never the drafted text.
+  proposal: { n: 'number', op: ['create-bug', 'comment'], key: 'string', planHash: 'string', inputHash: 'string?', expiresAt: 'string' },
+  approval: { n: 'number', decision: ['approved', 'rejected', 'expired'], key: 'string', inputHash: 'string?', by: 'string?' },
 };
 const ENVELOPE = { v: [VERSION], ts: 'string', runId: 'string', type: Object.keys(TYPES), truncated: 'boolean?' };
 // What a finished claim carries as its result: the same three fields action.done does.

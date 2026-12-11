@@ -211,6 +211,24 @@ Any single layer independently blocks production execution. See [`docs/prod-safe
 
 ---
 
+## Autonomous Mode (optional)
+
+A nightly schedule, a ticket reaching "Ready for QA", or a pull request can start a QA run with nobody at the keyboard. It runs the suite, triages the failures,
+and then does only what you have allowed it to write, per action, in the `autonomy` block of `qa-config.json`:
+
+- `off` — never.
+- `propose` — the exact thing it would do is saved for a person to approve; **nothing remote is written**. This is the default for anything you do not set.
+- `auto` — it does it, then records it in the audit log.
+
+```bash
+bash scripts/run-autonomous.sh nightly --dry-run     # try it: every auto behaves as propose
+```
+
+`/setup-ci` installs the workflows (`templates/ci/`). `.qa-halt`, `QA_KILL=1` or the `QA_HALT` repository variable stop everything, including a run in flight.
+It is verified against mocks only: read [`docs/autonomy.md`](docs/autonomy.md), including "Before you turn anything to `auto`", first.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
@@ -282,6 +300,8 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
 │   ├── triage/                 # Failure triage, planner, orchestrator, self-heal (docs/phase-2-design.md)
 │   ├── ledger/                 # Run ledger: idempotency, locks, budgets (docs/ledger.md)
 │   ├── report.js               # Summary of one run, from the ledger (docs/ledger.md)
+│   ├── autonomy/               # Autonomous mode: tiers, gate library, launcher, proposals, publish-heal (docs/autonomy.md)
+│   ├── run-autonomous.sh       # Start an unattended run (docs/autonomy.md)
 │   └── lib/                    # Helpers shared by the scripts
 ├── projects/                    # Saved team config profiles (/switch-project, /save-project)
 └── docs/
@@ -291,12 +311,13 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
     ├── tracker-adapters.md     # The tracker adapter contract and its mocks
     ├── test-results.md         # Structured test results
     ├── ledger.md               # Run ledger: operator's guide
+    ├── autonomy.md             # Autonomous mode: tiers, launcher, CI, approvals, kill switch
     ├── v2-plan.md              # The v2 plan and what has shipped
     ├── phase-2-design.md       # Failure triage and self-heal: design and what changed
     ├── phase-3-design.md       # Ledger, idempotency, reporting: design and what changed
     ├── evidence-capture-design.md # Carrying a failing test's page snapshot into triage: design and what changed
     ├── resume-guard-design.md  # Proposed: a retry after an unknown outcome waits out a lagging listing
-    ├── phase-4-design.md       # Proposed: autonomy tiers, tier-gate hook, kill switch, launcher, CI triggers
+    ├── phase-4-design.md       # Autonomy tiers, tier-gate hook, kill switch, launcher, CI triggers: design and what changed
     └── model-routing-design.md # Proposed: choosing a model per stage to spend fewer tokens
 ```
 

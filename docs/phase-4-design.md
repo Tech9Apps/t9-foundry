@@ -241,8 +241,8 @@ values, and all start by checking the `QA_HALT` variable.
   ships first with the agents' current model settings and a hook point (`launch.js` asks a `chooseModel(stage)` function, default "the
   agent's own"). Router slice 3 then plugs in. Neither blocks the other.
 - **Ledger:** gains record types `gate.allow`, `gate.deny`, `proposal`, `approval`, `halt`, all appended to `audit.jsonl`; the record
-  schema gets the new types in the same commit, and `report.js` gets an "Autonomy" section (what was acted on, what was proposed, what
-  was denied and why).
+  schema gets the new types in the same commit, and `report.js` was to get an "Autonomy" section (what was acted on, what was proposed, what
+  was denied and why). **Not built**: the audit log has the records, `report.js` does not summarise them yet.
 - **Resume guard (Phase 3 follow-up):** autonomous retries after an unknown outcome use it unchanged; `act.js` goes through `once.js` like
   every other writer.
 
@@ -331,3 +331,272 @@ Closet config once slice 1 lands. The text is kept as asked.**
 ## What the build changed
 
 Written as the build goes, below the plan, which is left as it was.
+
+### Slice 1: config and resolver
+
+- `qa-config.schema.json` gains the optional `autonomy` block (`dryRun`, and `actions` with `draftTests`, `postTests`, `postResults`,
+  `fileBug`, `healTests`, each `off | propose | auto`, default `propose`). It is additive: no `schemaVersion`, and every existing config
+  stays valid.
+- `scripts/autonomy/lib/tiers.js` loads and validates the block (`autonomyConfig`), parses `--tier action=tier` flags
+  (`parseTierFlags`) and resolves each action (`resolve`): flag over config over the `propose` default, then dry-run. A flag that would
+  loosen a tier is a usage error, as the budget flags are. The result carries `configured`, `flagged`, `tier` and `effective` per action, so
+  the gate (slice 2) and the proposal writer (slice 3) can say what was asked and what was enforced. The kill switch, which beats all of
+  this, is the gate's and is not here.
+- `scripts/preflight.sh` validates the block when it is present: a tier outside the three, an unknown action or a non-boolean `dryRun` is a
+  NO-GO, and a valid block is printed so a run's log says what it was allowed to do.
+- `examples/qa-config.closet.json` carries `autonomy.actions.fileBug: "auto"` (decision 8). Nothing reads the block yet, so this
+  changes no behavior until slice 2.
+- Tests: `tests/autonomy/tiers.test.js` (run by `tests/autonomy.bats`), which holds the loader and the schema to the same vocabulary, and
+  three cases in `tests/preflight.bats`.
+
+### Slice 2: the gate
+
+- `hooks/tier-guard.sh` is the PreToolUse hook, wired in `.claude/settings.json` after `prod-guard.sh`. `hooks/lib/tier-guard.js` is the one reader behind
+  it (`classifyCommand`, `decide`, `record`). The hook exits before reading anything unless `QA_AUTONOMOUS=1`.
+- **It needs no `jq`.** The design listed `jq` among the things whose absence denies; the reader parses the hook input itself, so `node` is the one
+  dependency, and without it the hook denies. A reader that crashes or prints nothing is a denial too.
+- **Classification parses words.** A small scanner handles quotes, escapes, separators, redirections (`2>&1` stays one word), `$(...)`, backticks and
+  `<(...)` (their text is classified too), `bash -c`, `eval`, and wrappers (`env`, `timeout`, `sudo`, `xargs`, `find -exec`, ...). A here-document, an
+  unterminated quote or bracket, a command or script named by a variable, and a shell reading commands from a pipe, a here-string or a file are
+  **denied**. `echo "gh issue create"` is one quoted word and not a write.
+- **Which commands write:** `cli.js create-test` and `link` (`postTests`), `create-bug` (`fileBug`), `comment` (see next), `post-tests.js` without a
+  `--dry-run` of its own, `report.js --slack` (`postResults`), `heal.js --apply` or `--enable` (`healTests`), and `gh issue create` (`fileBug`).
+  A harness script is found by a path that ends in its name (after normalising `..`), or by its bare name after a `cd`.
+- **`comment` needs both tiers.** `cli.js comment` and `gh issue comment` serve a results comment (`postResults`) and the `comment-existing` step
+  (`fileBug`), and a command cannot say which. The gate takes the stricter of the two, which can only err toward blocking.
+- **Never allowed at any tier:** `git push`, `gh pr create` and package publishers (`publish`: the push belongs to `publish-heal.js`, which pushes from
+  code and so is not seen by this hook), and writes no tier covers (`gh issue close`, `gh api` with a body or another method, `curl -d` or `-X POST`,
+  an unknown operation of our own tracker CLI): `NO_TIER`.
+- **How a run is told its tiers:** the config, tightened by `QA_TIERS` (`fileBug=off,healTests=propose`; a loosening denies everything) and
+  `QA_DRY_RUN=1`, both set by the launcher in slice 5. `QA_CONTEXT_MODE=inline` is the inline boundary (F6): every write is denied. `QA_RUN_ID` names the
+  run in the audit records (`gate` when absent).
+- **Kill switch:** `QA_KILL=1` or a `.qa-halt` file next to `qa-config.json` (any kind of file, checked on every command) denies every write and
+  leaves reads alone, so a run can wind down.
+- **Audit:** `gate.allow`, `gate.deny` and `halt` join the ledger's record types (and `schemas/ledger-record.schema.json`). They hold a hash of the
+  command and never the command, which can carry a token. An allowed write is recorded before it is allowed; if the record cannot be written the write is
+  denied.
+- **A lint on `settings.json`:** every `Bash(...)` allow rule is turned into a command and classified, and the set of rules that approve a write without
+  a prompt must equal the one the gate covers (today: `gh issue create *`).
+- **Found while testing:** the first scanner split `2>&1 gh issue create` at the `&`, so the command looked like `1` and passed. Redirections are now
+  kept whole, and the test for it fails if that change is undone.
+- **Not done here:** the allow-list for the headless session (slice 5), the proposal text a denial points to (slice 3), `publish-heal.js` (slice 4).
+- **Independent review, and what it changed.** A reviewer given only the code and this design tried to get a write past the first version, and found
+  eight families of gaps, all fixed with a test for each: (1) wrapper recursion was exponential (24 nested `env` words took 5 seconds, the hook's
+  timeout), so launcher starts are now tried flat, nesting is capped and a command costs at most 4000 steps, after which it is denied as too complex;
+  (2) the `git` subcommand could hide behind a redirection, a variable, a brace, `-calias.x=...`, `GIT_CONFIG_*` or `git config alias.*`; (3) `gh api` bodies
+  glued to `-f`/`-F` and a `-X` anywhere in the command; (4) `curl -d@f` style glued values, remote programs (`ssh`, `scp`, `rsync`, `aws`, `kubectl`,
+  `terraform`, ...) and publishers behind global flags; (5) unmodelled launchers (`builtin`, `trap`, `time -p`, `function`, `coproc`, `alias`, `env -S`,
+  `su -c`, `watch`, `script`, `flock`, `parallel`, `fish`, ...), fixed by inverting the model: the arguments of any program not known to be inert are looked at
+  as commands too, and so is every argument that is itself a command line; (6) harness scripts by case, without `.js`, behind `node --title x`,
+  `npx tsx`, `pnpm exec`, `bun`, `deno`, plus `smoke.js --yes` and `orchestrate.js --heal`; (7) shells, `source` and `node` reading a process
+  substitution, `/dev/stdin` or `-`; (8) the model editing `qa-config.json` (to raise a tier), `.qa-halt` (to lift the halt) or `.qa-ledger` (to erase the
+  audit), now refused for Bash mutators and redirections and for the Write, Edit, MultiEdit and NotebookEdit tools (the hook is wired on both matchers).
+- **Limits, stated so nobody leans on them.** The gate reads Bash text and file-tool paths. It does not see what a script or `node -e` / `python -c` does
+  inside a process it allowed, so the real boundary is the headless session's short allow-list (slice 5), with this gate behind it. A copy or symlink of a
+  harness script under another name (`ln -s scripts/tracker/cli.js x.js`) is not recognised. The protected-name rule is by name, so a rename of the
+  file first (`mv`, which is refused) is the only route. Whether the harness treats a hook that times out as blocking was not measured; the work cap
+  keeps the gate far inside its 5 seconds.
+
+### Slice 3: proposals and approval
+
+- **`scripts/autonomy/propose.js --plan plan.json [--drafts-dir DIR] [--tier action=tier] [--dry-run]`** writes `<ledger>/proposals/<runId>/<n>.json` for every
+  plan step that would write (`file-bug`, `file-regression`, `comment-existing`) whose effective tier is `propose`. `off` proposes nothing; `auto` proposes
+  nothing either, because `act.js` (slice 4) does that write and a proposal would be a second way to make it. A dry run turns `auto` into `propose`, so it still shows
+  what it would have done. A comment needs `postResults` and `fileBug` both, the same rule the gate applies to `cli.js comment`. It talks to no tracker.
+- **The model drafts, code acts.** A plan has no input for a new bug, because the model writes the text. `--drafts-dir` holds one `<fingerprint token>.json` per bug
+  (`title`, `body`, optional `priority` and `labels`). The key and the fingerprint marker are put in by code (a draft cannot choose its own key), and a comment's
+  input comes from the plan, never from a draft. A bug with no draft, or one the tracker contract refuses, is still proposed, with `input: null` and the reason,
+  so a person sees it; approval refuses it (`NO_INPUT`) until a good draft exists and `propose.js` is run again. Running it again replaces pending proposals only.
+- **What `approve.js` believes is the audit log, not the file.** `propose.js` writes a `proposal` record (`n`, `op`, `key`, `planHash`, `inputHash`, `expiresAt`) to
+  `audit.jsonl` before the file, and `approve.js` refuses: a file with no matching record (`FORGED`, which includes a changed key or operation); an input that no longer
+  hashes to the recorded one (`TAMPERED`); a proposal past the expiry **in the record**, so editing the file's date does nothing (`EXPIRED`, recorded as an `approval`
+  with decision `expired`); one already rejected or expired (`ALREADY_HANDLED`); and one with no input (`NO_INPUT`). The records hold hashes, never the drafted text.
+- **The approval is recorded before the write.** If the record cannot be written, nothing is written. The write is `runOnce` with the plan's own key, so approving
+  twice writes once (the second call returns the first result without touching the tracker), and a write that failed leaves the proposal pending: approving again
+  retries it, without the tracker check (the report that check would find is the one the first attempt may have made), and without a second `approval` record.
+- **The tracker check at approval.** A comment needs its report to still be open (found by a search for the fingerprint token, `open: true`); a new bug needs no open
+  report with the token to have appeared since (then the move is a comment, which is a different proposal). Anything else is `STALE`, changes nothing, and says why. A
+  report that search cannot find is refused rather than assumed open: the cost is one more triage run, and the alternative is a comment on a closed ticket.
+  The check is an injectable function, so the default is tested against the mock and the other cases against a stub.
+- **A person, not the model.** `approve.js` refuses to run unless stdin is a terminal (a headless session has none; `QA_AUTONOMOUS` is checked too, but only as a second
+  line, because `QA_AUTONOMOUS=0 node ...` switches an env check off), and the gate classifies it as never allowed at any tier (code `APPROVAL`, also under the kill switch). The design's "one-shot approval token the gate recognises" was dropped: a person running the command
+  in a terminal needs no token, and a token would be one more thing for the model to look for. `propose.js` is not a write, so a run may use it.
+- **Found while building it, and fixed here.** (1) Node's own flags were looked for anywhere in the command, so `node scripts/tracker/cli.js create-bug --stdin --help`
+  (or `-h`, `-p`, `--version`) was taken for a node query and allowed. They now count only before the script. This was a bypass of the slice-2 gate for every script, with a
+  test for each flag. (2) The gate protected the ledger by the name `.qa-ledger`, but the audit log is now what approvals trust and a project can set `ledger.dir`. The
+  folder the config names is protected by where it is (resolved against the working directory) for Bash mutators, redirections and the file tools.
+- **New record types:** `proposal` and `approval`, in `TYPES`, in `schemas/ledger-record.schema.json` and in the all-types test sample.
+- **Not done here:** approval from a ticket or pull request comment (open question 3: CLI first, as decided); `act.js` for `auto` (slice 4); a way to list pending proposals
+  (read `<ledger>/proposals/<runId>/`).
+- **Limits.** The audit log and the proposal files are plain files. The gate keeps the model's tools away from them, but a script the model is allowed to run could
+  still write to them, so this binding is as strong as the headless allow-list (slice 5) and no stronger; the hashes make a change detectable by a person afterwards.
+- **Independent review, and what it changed.** A reviewer given only the code tried to get a write, or an approval, past it. Nine findings, each reproduced and each now
+  fixed with a test: (1) `approve.js` was reachable through a glob (`appro?e.js`), a brace, or a copy of the script, and its env check was one `QA_AUTONOMOUS=0` from off:
+  a glob or brace in a script name is now denied as unresolved, copying or moving a harness script is refused, and approval needs a real terminal; (2) an approval was matched
+  by run and number only, so a re-propose after a failed write could change what a later approval wrote, with no expiry and no check: decisions are now bound to the input hash,
+  `propose.js` leaves any proposal a person has decided on alone, and approval needs `--confirm` with the start of the input hash `propose.js` printed, so what is approved is what
+  was shown even if the file was replaced in between; (3) the ledger protection could be sidestepped with `&>>`, `>|`, `<>`, `dd of=`, `$PWD`, a `cd` first, a glob, `find -delete`,
+  upper case on a case-insensitive disk, or a symlink: redirections are read in every spelling, `KEY=path` words are read by value, a mutator given a variable, a glob or a path
+  after `cd` is denied as unresolved (`UNRESOLVED_PATH`), `find -delete` is denied, paths are compared without case and through symlinks, and the harness's own gate code
+  (`scripts/autonomy/`, `hooks/tier-guard.*`, `.claude/settings*.json`) is closed to the file tools; (4) a draft could carry another failure's key, tag or fingerprint
+  and make that failure's bug a duplicate that was never filed: refused at propose time; (5) a reject and an approve could race and still write: the decision is recorded under
+  a lock on the proposal after looking again, so whichever lands first stands; (6) expiry used the first record for the same content, not the latest; (7) `--reject` on an
+  approved proposal reported the approval again; (8) a plan step named `constructor` crashed `propose.js` after it had written earlier proposals: steps are looked up as own
+  properties and the whole plan is checked before the first write; (9) a `ledger.dir` of `.`, `..` or `/` made every write a denial: such a folder is not treated as the ledger.
+- **Costs of that, stated.** A mutator (`rm`, `mv`, `cp`, `touch`, ...) given a variable, a glob or a path after `cd` is now denied in an autonomous run, so cleanup is written out in full.
+  `ln -s` followed by a path through the new link is still not followed (the link does not exist when the command is checked). `node -e` and a library call to `approve()` are
+  outside what the gate reads, as the slice 2 limits already say; the terminal check and the hash are what a model without a terminal is stopped by.
+
+### Slice 4: `act.js` and `publish-heal.js`
+
+- **A shared self-check, `scripts/autonomy/lib/may-write.js`.** The gate cannot see inside a script it has allowed, so a script that writes asks the gate's questions itself,
+  in the gate's order: the kill switch (looked at again before every write, so a `.qa-halt` that appears mid-run stops the next one and is recorded as a `halt`), the inline
+  boundary (`QA_CONTEXT_MODE` other than `config` writes nothing), then the tier (config, tightened by `--tier` and `QA_TIERS`, and by `--dry-run` and `QA_DRY_RUN`; the
+  stricter of a flag and the environment wins; a loosening is a usage error, and a missing config is `NO_CONFIG`). Only `auto` writes. The gate's `haltSource` is the one
+  implementation of the kill switch, imported rather than copied.
+- **`act.js --plan plan.json [--drafts-dir DIR]`** runs the plan steps that write, at `auto` only, through `runOnce` (so once per ledger key, and a second run reports
+  `deduplicated`). A comment needs `postResults` and `fileBug` both. `propose` and `off` steps are skipped and say which tier held them. Before each write the allowance is
+  on the audit log as a `gate.allow` record (program `act.js`), and if that record cannot be written the step fails with `AUDIT` and writes nothing. One step failing does not
+  stop the others; a halt stops all that remain. Exit 0 / 1 (a step failed) / 2 (usage) / 3 (halted).
+- **A plan is input, and act.js does not take it on trust.** A step whose comment is not for the report the plan found, whose key is not `fp-<fingerprint>-<run>[-comment]`,
+  or whose marker is for another token, is refused (`PLAN`) and nothing is written for it. Bug text still comes from drafts, with the same rules as `propose.js` (the key and the
+  fingerprint marker are added by code, a draft cannot carry another failure's marker). What it cannot know is whether `plan.json` was edited after `plan.js` wrote it with a
+  consistent but different target; the launcher (slice 5) runs `plan.js` and `act.js` in one process chain, and the model's file tools cannot reach the plan's folder to write
+  a plan there only if the launcher keeps it somewhere they are denied. Stated here so nobody assumes more.
+- **`publish-heal.js --branch qa/heal-...`** is the one code path that pushes. It publishes only a branch the ledger says `heal.js` kept (`heal.end` with outcome `kept`), and
+  refuses, each with a code and a test: a name that is not `qa/` plus plain names (`BAD_BRANCH`: shell syntax, options, `..`, `//`, patterns, `.lock`, full ref names, upper
+  case, over 100 characters); a remote that is not a plain name of this repository's (`BAD_REMOTE`); a base that is not a plain branch name (`BAD_BASE`); a tag or remote-only
+  ref (`NO_SUCH_BRANCH`); a ref that is a symlink or under one (`BAD_REF`); a branch the ledger does not know (`NOT_A_HEAL`); a repository whose default branch cannot be found
+  (`NO_DEFAULT_BRANCH`); and a branch with nothing beyond the default branch (`NOTHING_TO_PUBLISH`). The push names exactly one ref (`refs/heads/<b>:refs/heads/<b>`) and has
+  no force, so a non-fast-forward is `PUSH_FAILED` and the remote is untouched. The pull request is opened by `gh pr create --base <default> --head <b>` with a body built by code
+  from the branch's commit subjects; a failure after the push is `PR_FAILED` with `pushed: true`, and running it again finds the open pull request and does not open a second.
+  `--preview` checks everything and writes nothing, at any tier. Runs only at `healTests=auto`.
+- **What "a heal kept" means (review finding, reproduced).** A kept heal is a commit in a repository, not a branch name. `heal.js` now records `commit` (the tip it left the branch at) and `root`
+  (the real top-level path of the repository) in `heal.end`; `publish-heal.js` publishes only when the branch's tip equals a kept record's commit and the repository is that root, and it pushes
+  `<commit>:refs/heads/<branch>`, so a commit added afterwards, a branch deleted and made again, a different `--cwd`, or a kept record from before this was recorded (no commit) is `NOT_A_HEAL`.
+- **The push is made by git, and git reads configuration.** The script runs git with every `GIT_*` variable removed from the environment, with `core.hooksPath=/dev/null`, `push.followTags=false`,
+  `--no-verify --no-follow-tags --no-recurse-submodules`, and refuses (`RISKY_GIT_CONFIG`) a repository whose local config sets a push url or refspec, `url.*`, `push.*`, `include.*`, `core.hooksPath`,
+  `core.sshCommand`, `credential.*`, `http.*` and the like, or whose push url differs from its fetch url. The reviewer reproduced a push that also sent a tag, one that went to a different
+  repository, and a `pre-push` hook that force-pushed the default branch; each is now a test. A person's own global git settings are theirs and are not refused.
+- **The gate, in step:** `GIT_CONFIG_*` anywhere among a command's leading assignments is denied (it was the first word only); `git config` or `git -c` for those push settings, and `git remote
+  set-url|add|rename|remove`, are denied unless the command only reads; the kill switch looks in every place a halt file may be (next to the config in use, the project, and where the command runs),
+  so `--config` elsewhere cannot step around it. The script's own checks are the boundary; these are the gate catching it earlier.
+- **One reading of the design, flagged.** The design says the script refuses "any base branch that is the repository's default". A pull request based on the default branch is
+  what a heal is for, and opening one merges nothing, so this is read as: the **pushed ref** may never be the default branch (it must be under `qa/`, and it is compared with the
+  default as well). A person reviews and merges. If the intent was a different base for every heal pull request, `--base` already allows it.
+- **The gate:** `act.js` is a write governed by `postResults` and `fileBug`; `publish-heal.js` is a write governed by `healTests` unless it is only previewing. Both appear in the
+  gate's script table in every spelling the classifier knows, so the gate and the script's own check ask the same tiers. The gate's own `git push` and `gh pr create` denials
+  stand: it never allows them from a command, only this script's internal calls make them.
+- **Limits.** `publish-heal.js` publishes what the ledger says a heal kept; the ledger is a plain file, protected from the model's tools by the slice 2 and 3 rules but not from
+  a script the model could run. A commit added to a heal branch after `heal.js` kept it is not published (the ledger holds the kept commit); the pull request is still where a person reads what was changed.
+  Nothing here has run against a real GitHub: `gh` is a fake in the tests, git is real against a local bare remote.
+
+### Slice 5: the launcher (`run-autonomous.sh`, `launch.js`) and the headless session
+
+- **Where the logic is.** `scripts/run-autonomous.sh <ticket ID | pr N | nightly> [--config P] [--tier a=t] [--dry-run] [--skip-network] [-- orchestrate flags]` is a thin wrapper: it sets
+  `QA_AUTONOMOUS=1` and `QA_CONTEXT_MODE=config` (whatever the caller's environment said) and runs `scripts/autonomy/launch.js`. `launch(...)` takes an injected `exec`, so a test sees
+  every child process, its arguments and its environment, and no test starts a real one.
+- **The order.** The kill switch; the project's config and ledger (a run with no ledger cannot tell a repeat from a new write: exit 2); `preflight.sh`; `ledger budget-check` (a lock or a
+  cooldown: exit 4); `orchestrate.js` (**code**: a green run, or a run with nothing to plan, starts no model); one model session if a step needs words; `act.js` for the steps at `auto`, then
+  `propose.js` for those at `propose` (each only if there is something for it); `publish-heal.js` for a kept heal at `healTests=auto`; `report.js`; `ledger budget-record`. The kill switch is
+  looked at again before every stage that can write. A `HALTED` stage ends the run with exit 3, and the spend is still recorded.
+- **What each child is given.** `QA_AUTONOMOUS=1`, `QA_CONTEXT_MODE=config`, `QA_RUN_ID`, and the tiers this run was asked for as `QA_TIERS` (flags merged with the caller's, stricter wins) and
+  `QA_DRY_RUN`, so every script resolves the same tiers the launcher did. `QA_SLACK_WEBHOOK` is given to `report.js` alone, and only when it is to post. Self-heal (`--heal`) is asked for only at
+  `healTests=auto`; otherwise `--no-heal`. A launcher-owned flag (`--heal`, `--run-id`, `--ticket`, `--config`, `--ledger-dir`, `--no-plan`, `--out`) cannot be smuggled in with the run flags.
+- **The headless session is stricter than the design said.** The design called for an explicit, short allow-list. It is **no tools at all** (`--tools ""`), plus `--disable-slash-commands`,
+  `--strict-mcp-config`, `--no-session-persistence`, a `--max-budget-usd` that is always set (the project's `budget.maxCostUsd`, or $1 when it set none: there is no uncapped session), and
+  `--json-schema`. The session is shown the failures (as text, marked untrusted, capped in size and stripped of control characters) and answers with JSON drafts; **code** writes each draft to
+  `<out>/drafts/<token>.json` after checking it (only a token it was asked about, once, a title and body of sane size, only the fields a draft may carry). So a failure text that tells the model to
+  do something has nothing to do it with, and nothing in this stage depends on a hook being loaded.
+- **Why that, and not an allow-list: two findings from the installed CLI (2.1.294).** (1) In a workspace the CLI has not trusted, headless mode prints "Ignoring N permissions.allow entries from
+  .claude/settings.json" and may not load the project's hooks either; a design that needed an allow-list or the gate inside the model's session would pass an interactive trial and be wrong in CI.
+  (2) `--bare` skips hooks. `buildClaudeArgs` never builds it, `assertSafeArgs` refuses it, any flag that skips permission checks, `--allowedTools`, and a session that has not had its tools taken away,
+  and a bats test greps the launcher and wrapper for all of them. The tier gate, the production guard and the preflight wiring check remain, for the commands a person's own session runs.
+- **`--max-turns` is not verified and is not passed.** It could not be tried from the session that built this: the CLI's login had expired ("Failed to authenticate"), so no model call was made and
+  nothing was spent. `buildClaudeArgs` passes it only when told it was verified (`turnsVerified`); until then the cost cap, the wall-clock budget (Phase 3) and the empty tool set are the caps, and
+  `budget.maxTurns` is recorded and not enforced. **To do before the first real `auto` run:** one live session to confirm `--max-turns`, `--tools ""`, `--json-schema` and that the result carries
+  `structured_output` (the parser also accepts the answer as JSON text in `result`).
+- **Exit codes:** 0 passed or nothing to do; 1 tests failed (triaged, acted on or proposed per tier); 2 harness error (preflight, a bad flag, no ledger, `act.js` or `propose.js` could not run);
+  3 halted; 4 refused to start; 5 stopped by a budget (a wall clock, or the session's cost cap), with `complete: false`. A failed step inside `act.js`, or a refusal by `publish-heal.js`, is a warning
+  in the output, not a harness error: the run still reports.
+- **The gate:** `launch.js` and `run-autonomous.sh` are denied to a model session (`LAUNCHER`), in every spelling the classifier knows (`node`, `bash`, `sh`, direct, after a `cd`, inside `bash -c`), at every
+  tier: a model that could start a run could choose its own tiers, or start one that outlives a halt. Reading the file is not running it.
+- **Preflight** (autonomous runs only) now checks that the production guard and the tier gate are wired for Bash, and the tier gate for file writes, in `.claude/settings.json`, that the hook files
+  exist, and that the ledger directory is writable.
+- **Not in this slice, and said plainly:** posting the run summary to the **ticket** at `postResults=auto` (Slack is wired, through `report.js --slack-only-failures`); the `chooseModel(stage)` hook
+  exists and returns nothing, so the agents' current models are used (the model-routing design plugs in there); real CI triggers (slice 6). Nothing was run against a real tracker, GitHub, or `claude`.
+
+**What the slice 5 review changed (an independent read, every item reproduced before it was fixed).**
+
+- The gate also denies `source`/`.` of a launch script, and any glob in a shell's operands (`bash scripts/run-aut*.sh`): the file that would run cannot be read from the command.
+- Preflight's wiring check is exact: the tool is a member of the matcher (not a substring), the hook is `type: command` with no `if`, the command is the shipped `bash "$CLAUDE_PROJECT_DIR/hooks/<name>.sh"`, and `disableAllHooks` is NO-GO. `echo tier-guard.sh`, a trailing `|| true`, a `.bak` file and a `BashOutput` matcher no longer count as wired.
+- A model's draft is dropped if it carries another failure's fingerprint token (plan.js decides "a bug already exists" by finding a token in its text), any `qa-harness-` marker, an image or fetching markup, or an `@everyone`/`@channel`/`@here` mention; a title has its control characters removed. The answer is parsed without a regex and not at all above 200 KB.
+- A halt seen before the report ends the run as exit 3 (it had been a pass-shaped exit 1); the plan must be this run's own; the drafts folder is made fresh for every run (a stale draft, or a link planted where the folder goes, is never read); a heal is published from orchestrate's `--cwd`, only after a complete run (orchestrate exit 0), and never from a branch with `..` in it.
+- The model session gets a short environment: its login and proxy settings and the run's own `QA_*`, no tracker token, cloud key (unless it is told to use that cloud) or webhook.
+- `assertSafeArgs` refuses a second `--tools`, `--tools=...`, `--AllowedTools` in any case, and the flags that widen reach (`--settings`, `--mcp-config`, `--add-dir`, `--setting-sources`, `--plugin-dir`, `--agents`); a cost cap above $1000 is refused. `QA_DRY_RUN` accepts `1/true/yes/on` (it can only tighten).
+- **Left as is, on purpose:** the gate matches `launch.js` and `run-autonomous.sh` by file name anywhere, so a different project's `launch.js` run by a model is also denied (a false deny, never a false allow); `node -e "require('launch.js')"` and `make`/`npm run` wrappers are the same class as the gate's existing `node -e` limit, documented in slice 2.
+
+### Slice 6: CI templates, the docs, and the acceptance scenario
+
+- **`templates/ci/`:** `qa-nightly.yml`, `qa-on-ticket.yml`, `qa-on-pr.yml`, installed by `/setup-ci` (GitHub Actions only; GitLab and Bitbucket are not offered). Every one starts with a
+  **Halt check** step that reads the `QA_HALT` repository variable through an environment variable, and every later step waits on its result. Event data (a ticket id, a pull request
+  number, a dispatch payload) and secrets reach commands only through `env:`, never inside a `run:` line; `tests/autonomy/templates.test.js` scans every `run:` value (one-liners, literal and folded blocks) for `${{`, parses the YAML for secret scope and the fork comparison, and **runs** the shell steps
+  (the halt check, the harness-pin check, the git preparation, the exit-code handling) under bash; eleven mutations of the templates were each caught. No `pull_request_target`. Permissions are named: `contents: read` for the pull-request workflow; `contents: write` and `pull-requests: write`
+  (only what publishing a heal branch needs) for the other two. The pull-request workflow is **read-only by default** (`--dry-run`, `--tier healTests=off`) and splits fork from
+  same-repository pull requests: a fork gets no secret and runs the tests only. Concurrency: one group per ticket (an unrelated label gets its own, because GitHub cancels a *pending* run when a newer one joins its group) and one constant group for the nightly run, never
+  cancelling a run in flight; the pull-request group does cancel (it writes nothing). The design said "one group per environment" for the nightly run; one repository has one nightly workflow, so it is
+  one group. The ledger is kept between runs with `actions/cache/restore` and `actions/cache/save` (`if: always()`, a key per run, the newest restored, one prefix for all three kinds): a plain
+  cache step saves only when the job succeeds, which loses exactly the runs that found failures. Exit 3 (halted) and 4 (refused) end the job green with a
+  notice; any other non-zero exit fails it.
+- **The acceptance scenario (`tests/autonomy/acceptance.test.js`)** runs the real launcher, the real `preflight.sh`, the ledger CLI, `orchestrate.js` (its plan step searching the tracker mock),
+  `act.js`, `propose.js`, `publish-heal.js` (real git against a local bare remote) and `report.js`, in one process, with a scripted test result, a fake `claude` that answers with drafts, a fake
+  `gh`, a fake Slack fetch and the GitHub mock. It shows: every tier `off` writes, pushes and posts nothing and starts no model; `propose` writes proposals and nothing remote; `auto` files one
+  bug with the harness marker, pushes the heal branch and opens one pull request without touching the default branch, posts once to Slack, and a second run adds none of them; a green run starts
+  no model; the kill switch stops a new run, and stops a run in flight between the model session and the first write. Mutation checks: disabling the halt check fails it; forcing the heal tier
+  to `auto` in the launcher alone does not, because `publish-heal.js` refuses at the wrong tier by itself (two layers hold that line, and `launch.test.js` covers the launcher's).
+- **What the scenario does not do:** run `heal.js` (its kept result is seeded in the ledger; heal has its own tests against real projects), draft or post test cases (the launcher has no stage for
+  `draftTests` or `postTests` yet, though the gate governs them), post the summary to the **ticket** (Slack only), or talk to anything real. The v2 plan's wording, "results posted to the
+  ticket and Slack", is met for Slack only.
+- **A bug the scenario found in slice 5:** the launcher read the plan path orchestrate reported against its own working directory, not the directory orchestrate ran in. It now resolves it
+  against the child's `cwd` (regression test in `launch.test.js`).
+- **Docs and skills:** `docs/autonomy.md` (operator's guide: tiers, running, approving, CI, kill switch, the first live run, limits); `docs/prod-safety.md` (the tier gate is a second question beside the
+  five layers); README "Autonomous Mode"; `CLAUDE.md` (an Autonomous mode paragraph, the `tier-guard.sh` hook row, the docs row); `/setup-ci` (an autonomous section that copies the templates and
+  never edits the halt check, the concurrency group, the permissions or a `run:` line); `/reconfigure` (a seventh item, one action to `auto` at a time and only after the proposals have been read);
+  `/init` (writes no `autonomy` block, and says so). No hash-pinned prose was edited, so there is no re-pin.
+
+**What the slice 6 review changed (an independent read; each item reproduced or quoted).**
+
+- **A heal could never be published from CI as first written.** `actions/checkout` creates no `origin/HEAD` (`publish-heal.js` needs it), its default persisted credential is a local `http.*.extraheader`
+  that `publish-heal.js` rightly refuses, and `heal.js` commits with no author on a bare runner. The acceptance scenario had hidden all three (it sets the head, an author and no credential). The templates now
+  check out without persisting credentials and run a "Prepare git" step: an author, `origin/HEAD` from the event's default branch, and the job token as a *global* extraheader (the refusal reads only the
+  repository's own config). The step is run for real in `templates.test.js`, and `publish-heal.test.js` pins that a global credential is accepted and a local one refused. **Still unproven on a real runner.**
+- The pull-request workflow failed preflight for any GitHub tracker (`gh auth status` with no `GH_TOKEN`): it now has the read-only job token in that step.
+- Proposals could not be read from a CI run (only `qa-results/` and the audit log were uploaded): `.qa-ledger/proposals/` is uploaded too, and the approval route is written down.
+- The ledger was saved only on success; any label could cancel a waiting `ready-for-qa` run; secrets and the write token sat in the environment of `npm ci`; an empty or branch `QA_HARNESS_REF` ran the harness's
+  default branch with the secrets; the CLI version was unpinned; `head.repo.fork == false` coerces a deleted fork to "same repository". All fixed as described above, each with a test that fails without it.
+- The template tests had blind spots the reviewer reproduced (a deleted `exit 0` in the halt check, `QA_PROCEED=0`, a swapped fork condition, a job-level secret, a github-script step, an expression in a
+  `with:`); they are covered now. The acceptance scenario now uses git with no developer config, cleans up its temp directories, compares the proposal's exact adapter input, checks the filing's audit record,
+  and runs a ticket-kind scenario with its cooldown.
+- **Exit criteria that no test covers** (the design's Verification table, against what was built): a scripted model's attempted writes being denied by the gate, and hooks loading in a launched session (both
+  superseded when slice 5 made the model session tool-less; the gate and the preflight wiring check remain for a person's own session); posting generated tests to a ticket (the launcher has no such stage);
+  posting results to the **ticket**; `heal.js` producing the heal inside the scenario (seeded); a `pr`-kind run end to end; and the templates on real GitHub Actions.
+- The acceptance scenario cannot show that `act.js` alone, with its own checks removed, would fail at `propose` (the launcher is a third layer): `act.test.js` and `tiers.test.js` hold those layers one by one.
+
+**A second independent read of those fixes** found these, each fixed: the approval command in the guide used `--ledger-dir`, which `approve.js` refuses when the config names a ledger (it now says to extract the
+artifact into the configured folder, and which run id to use); `upload-artifact` skips hidden files by default, so the proposals and audit log would not have been uploaded (`include-hidden-files: true`, a test); the
+harness-pin check matched per line, so a value with a newline in it passed (bash's own anchored match now, with tests); the same-repository condition is compared as exact text; Dependabot pull requests, which get no
+secrets, now take the tests-only path; a re-run of a workflow could not save its ledger because the key repeated (the attempt number is in the key); a run started by hand from another branch had no
+`origin/<default>` for publish-heal (it is fetched); the acceptance scenario leaked the developer's global git config into publish-heal's own git calls, and did not assert that the second ticket run was refused for
+the cooldown. The pull-request workflow keeps no ledger, so it has no cooldown: stated in the guide. Test mutations that survived the first rewrite (removed `persist-credentials`, `add-mask`, `include-hidden-files`, the
+token input, the retention, a wrong header, an unpinned CLI, a branch-pinned action, a job-level token, step order) are each caught now. The one that cannot be seen on a Mac (GNU `base64` wrapping at 76 columns) is held
+by a text check on the step instead of a behavioural one.
+
+**What the whole-phase review changed.** The launcher passed `--dry-run` and `--tier` to no stage but its own, so a dry run over an `auto` config made `act.js` skip the step and `propose.js` (which reads
+its own flags and the config) write nothing: safe, but the proposals a dry run is for were lost. They are forwarded now, and a scenario runs the real scripts to show it. The launcher also forced `--heal` at
+`healTests=auto`, which overrode a project's `triage.selfHeal.enabled`; it now only ever turns healing off, as the schema and this design say. A halt now wins over a config that cannot be read (exit 3, not 2).
+The guide no longer claims an "Autonomy" report section or a draftTests stage, and states what `propose` really records, that the launcher needs a `ledger` block, and which scripts only the hook protects.
+A test that restored the environment after itself only removed keys it had added (it left `GIT_*` variables overwritten for the rest of its file) is fixed.
+
+**Departures from the v2-plan outline, for the PR description:** `--max-turns` is not passed (a cost cap and a wall clock bound the session); the model session has **no tools** instead of an allowlist; approval is by
+`approve.js` in a terminal, not by a comment on the ticket, a pull request or Slack; there is no `schemaVersion` bump (an absent block means `propose`); the `qa-on-ticket` workflow also starts on the GitHub
+`issues` labelled event, not only on a dispatch; `examples/qa-config.closet.json` ships `fileBug: auto` for the sandbox pilot (decision 8), while the guide says not to go to `auto` before a first live run.

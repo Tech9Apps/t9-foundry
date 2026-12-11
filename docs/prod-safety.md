@@ -172,6 +172,16 @@ QA_AUTONOMOUS=1 bash scripts/preflight.sh
 
 ---
 
+## Autonomous runs: the tier gate
+
+The five layers answer "does this touch production?". An autonomous run asks a second, separate question, "may this action write at all?", and a command must pass both.
+`hooks/tier-guard.sh` (active only when `QA_AUTONOMOUS=1`) denies tracker writes, pushes and the launcher unless the action's tier in `qa-config.json` is `auto`, fails closed
+when it cannot read the config or the audit log, and is switched off for every command by the kill switch (`.qa-halt`, `QA_KILL=1`). It does not weaken or replace any layer above:
+`QA_AUTONOMOUS=1` still forces enforce mode, and `scripts/preflight.sh` (run first by the launcher) refuses to start if the production guard or the tier gate is not wired in
+`.claude/settings.json`. See [autonomy.md](./autonomy.md).
+
+---
+
 ## Configuring Production Patterns
 
 Add your production URLs to `qa-config.json > productionProtection.prodUrlPatterns`. Use regex:

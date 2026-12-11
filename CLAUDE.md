@@ -148,6 +148,8 @@ bash scripts/check-prereqs.sh
 
 **Run ledger and reporting** (`scripts/ledger/`, `scripts/report.js`; operator's guide `docs/ledger.md`, design `docs/phase-3-design.md`): off unless `qa-config.json` has a `ledger` block. It records each run, claims idempotency keys so a retried write does not duplicate, takes environment and ticket locks, and applies a per-ticket cooldown and a wall-clock budget (`orchestrate.js` exits 4 when it refuses a run and 5 when a budget stops it). `report.js --run-id ID` renders a deterministic summary of a run: stdout, `$GITHUB_STEP_SUMMARY` inside GitHub Actions, a ticket-comment input file, and Slack only with `--slack`.
 
+**Autonomous mode** (`scripts/run-autonomous.sh`, `scripts/autonomy/`, `hooks/tier-guard.sh`, `templates/ci/`; operator's guide `docs/autonomy.md`, design `docs/phase-4-design.md`): an unattended run (nightly, per ticket, per pull request) that writes only what the `autonomy` block of `qa-config.json` allows, per action, as `off`, `propose` (a proposal for a person to approve, nothing remote written) or `auto` (done, then audited); no block means `propose`, and a flag or `QA_TIERS` can only tighten. `launch.js` runs the stages in order (kill switch, preflight, budget, orchestrate, at most one model session that has no tools and returns JSON drafts that code validates, `act.js`/`propose.js`, `publish-heal.js`, report); `hooks/tier-guard.sh` denies tracker writes, pushes and the launcher itself to a model session when the tier does not allow them, and fails closed. `.qa-halt`, `QA_KILL=1` or the `QA_HALT` repository variable stop it. Everything is verified against mocks and a fake `claude` only; do not turn an action to `auto` on a real project before the first live run in `docs/autonomy.md`.
+
 **The embedded demo** (`demo/`): `bash demo/run-demo.sh` is the 2-minute tour; `/demo` is the guided version. `demo/app` has two *planted* bugs — `cd demo/app && npm test` is expected to show 2 failures (`DEMO-101/TC-005`, `DEMO-102/TC-006`), and `tests/demo.bats` pins exactly that. Don't "fix" them in `src/`; the fixes live in `demo/fixes.patch`.
 
 **Preflight an autonomous run** (go/no-go on config, credentials, prod patterns, staging reachability):
@@ -209,6 +211,7 @@ This path is intentionally narrower than `.claude/skills/*.md`, which remains au
 | `session-init.sh` | SessionStart | Tells the user when `qa-config.json` is missing, malformed or points at production. A notice only: Claude Code cannot block a session from a SessionStart hook |
 | `prod-guard.sh` | PreToolUse Bash | Scans every shell command for production env vars and URLs, and refuses every command while the config is unsafe (the checks session-init can only announce) |
 | `env-detector.sh` | PreToolUse Write\|Edit\|MultiEdit | Scans file content being written for production URLs and env var assignments |
+| `tier-guard.sh` | PreToolUse Bash and Write\|Edit\|MultiEdit\|NotebookEdit | Only when `QA_AUTONOMOUS=1`: denies a tracker write, a push, an approval or the launcher unless the action's tier is `auto` (see `docs/autonomy.md`); fails closed; a no-op in an interactive session |
 
 Hook contract: reads JSON from stdin. `exit 0` = allow. `exit 2` = block on PreToolUse (the reason must be on **stderr**: that is what Claude Code shows Claude; `prod-guard.sh` and `env-detector.sh` send everything there). On SessionStart, `exit 2` blocks nothing: it shows stderr to the user as a notice and the session continues.
 
@@ -225,6 +228,7 @@ Hook contract: reads JSON from stdin. `exit 0` = allow. `exit 2` = block on PreT
 | `docs/prod-safety.md` | Detailed explanation of all 5 production safety layers |
 | `docs/integration-guide.md` | End-user setup instructions for each ticket source (mirrors `.claude/guides/integration-sources.md`) |
 | `docs/e2e-patterns.md` | Page object model, data factory, and teardown patterns |
+| `docs/autonomy.md` | Autonomous mode: tiers, the launcher, CI templates, approving proposals, the kill switch, the first live run |
 
 ### 5-layer production safety
 

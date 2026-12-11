@@ -171,3 +171,112 @@ go_config() {
   [[ "$output" =~ "run Jira projects interactively" ]]
   [[ ! "$output" =~ "Phase 1" ]]
 }
+
+@test "an autonomy block with valid tiers passes, and preflight says what each action will do" {
+  jq '.autonomy = {"actions":{"fileBug":"auto","healTests":"off"}}' "$(go_config)" > "$TEST_TMP/tiers.json"
+  run env QA_AUTONOMOUS=1 bash "$PREFLIGHT" --skip-network --config "$TEST_TMP/tiers.json"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "autonomy tiers: draftTests=propose postTests=propose postResults=propose fileBug=auto healTests=off" ]]
+}
+
+@test "NO-GO for a tier that is not off, propose or auto, an action that does not exist, or a dryRun that is not a boolean" {
+  for block in '{"actions":{"fileBug":"yes"}}' '{"actions":{"deploy":"auto"}}' '{"dryRun":"true"}' '{"colour":1}' '"auto"'; do
+    jq --argjson b "$block" '.autonomy = $b' "$(go_config)" > "$TEST_TMP/bad.json"
+    run env QA_AUTONOMOUS=1 bash "$PREFLIGHT" --skip-network --config "$TEST_TMP/bad.json"
+    echo "$block -> $status: $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "autonomy" ]]
+    [[ "$output" =~ "NO-GO" ]]
+  done
+}
+
+@test "a config with no autonomy block is as ready as it was: the block is optional" {
+  run env QA_AUTONOMOUS=1 bash "$PREFLIGHT" --skip-network --config "$(go_config)"
+  [ "$status" -eq 0 ]
+  [[ ! "$output" =~ "autonomy" ]]
+}
+
+# ---- Phase 4: an unattended run needs the gate wired and a ledger it can write ----
+
+# A copy of the harness (scripts, hooks, settings) that a test may break, so the real one is never touched.
+fake_root() {
+  FAKE="$TEST_TMP/root"
+  mkdir -p "$FAKE/.claude"
+  cp -R "$REPO_ROOT/scripts" "$REPO_ROOT/hooks" "$FAKE/"
+  cp "$REPO_ROOT/.claude/settings.json" "$FAKE/.claude/settings.json"
+}
+
+@test "an autonomous run is NO-GO when the tier gate is not wired into .claude/settings.json" {
+  fake_root
+  jq 'del(.hooks.PreToolUse[].hooks[] | select(.command | contains("tier-guard.sh")))' "$FAKE/.claude/settings.json" > "$FAKE/s.json" && mv "$FAKE/s.json" "$FAKE/.claude/settings.json"
+  run env QA_AUTONOMOUS=1 bash "$FAKE/scripts/preflight.sh" --skip-network --config "$(go_config)"
+  [ "$status" -eq 1 ]
+  [[ "$output" =~ "tier-guard" ]]
+}
+
+@test "an autonomous run is NO-GO when the production guard is not wired, and when a hook file is missing" {
+  fake_root
+  jq 'del(.hooks.PreToolUse[].hooks[] | select(.command | contains("prod-guard.sh")))' "$FAKE/.claude/settings.json" > "$FAKE/s.json" && mv "$FAKE/s.json" "$FAKE/.claude/settings.json"
+  run env QA_AUTONOMOUS=1 bash "$FAKE/scripts/preflight.sh" --skip-network --config "$(go_config)"
+  [ "$status" -eq 1 ]
+  [[ "$output" =~ "prod-guard" ]]
+  fake_root
+  rm "$FAKE/hooks/tier-guard.sh"
+  run env QA_AUTONOMOUS=1 bash "$FAKE/scripts/preflight.sh" --skip-network --config "$(go_config)"
+  [ "$status" -eq 1 ]
+}
+
+@test "the wiring is not checked outside an autonomous run (an interactive session keeps today's behaviour)" {
+  fake_root
+  jq 'del(.hooks.PreToolUse[].hooks[] | select(.command | contains("tier-guard.sh")))' "$FAKE/.claude/settings.json" > "$FAKE/s.json" && mv "$FAKE/s.json" "$FAKE/.claude/settings.json"
+  run env -u QA_AUTONOMOUS bash "$FAKE/scripts/preflight.sh" --skip-network --config "$(go_config)"
+  [ "$status" -eq 0 ]
+}
+
+@test "the shipped settings pass the wiring check" {
+  run env QA_AUTONOMOUS=1 bash "$PREFLIGHT" --skip-network --config "$(go_config)"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "tier gate" ]]
+}
+
+@test "a ledger directory that cannot be written is NO-GO, and a writable one passes" {
+  cfg="$TEST_TMP/led.json"
+  jq '.codeRepository.localPath = "" | .ledger = {dir: "ro/ledger"}' "$FIXTURES/enforce-config.json" > "$cfg"
+  mkdir -p "$TEST_TMP/ro" && chmod 500 "$TEST_TMP/ro"
+  run env QA_AUTONOMOUS=1 bash "$PREFLIGHT" --skip-network --config "$cfg"
+  chmod 700 "$TEST_TMP/ro"
+  if [ "$(id -u)" -ne 0 ]; then
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "ledger" ]]
+  fi
+  jq '.ledger = {dir: "ok-ledger"}' "$cfg" > "$TEST_TMP/led2.json"
+  run env QA_AUTONOMOUS=1 bash "$PREFLIGHT" --skip-network --config "$TEST_TMP/led2.json"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "ledger" ]]
+}
+
+# a hook entry that LOOKS like the tier gate to a substring match and is not it: each must be NO-GO
+not_wired() { # <jq filter applied to the shipped settings.json>
+  fake_root
+  jq "$1" "$FAKE/.claude/settings.json" > "$FAKE/s.json" && mv "$FAKE/s.json" "$FAKE/.claude/settings.json"
+  run env QA_AUTONOMOUS=1 bash "$FAKE/scripts/preflight.sh" --skip-network --config "$(go_config)"
+  [ "$status" -eq 1 ]
+  [[ "$output" =~ "tier-guard" ]] || [[ "$output" =~ "hooks" ]]
+}
+
+@test "a tier-guard hook that is only named, not run, is NO-GO: echo, a comment, || true, a .bak file" {
+  for cmd in 'echo tier-guard.sh' 'true # tier-guard.sh' 'bash \"$CLAUDE_PROJECT_DIR/hooks/tier-guard.sh\" || true' 'bash \"$CLAUDE_PROJECT_DIR/hooks/tier-guard.sh.bak\"'; do
+    not_wired "(.hooks.PreToolUse[].hooks[] | select(.command | contains(\"tier-guard.sh\")) | .command) = \"$cmd\""
+  done
+}
+
+@test "a tier-guard hook of the wrong type, behind a condition, or under a matcher that only contains the tool's name, is NO-GO" {
+  not_wired '(.hooks.PreToolUse[].hooks[] | select(.command | contains("tier-guard.sh")) | .type) = "prompt"'
+  not_wired '(.hooks.PreToolUse[].hooks[] | select(.command | contains("tier-guard.sh"))) += {"if": "Bash(never-matches *)"}'
+  not_wired '(.hooks.PreToolUse[] | select(.matcher == "Bash") | .matcher) = "BashOutput"'
+  not_wired '(.hooks.PreToolUse[] | select(.matcher | contains("Write")) | .matcher) = "xWritex"'
+}
+
+@test "disableAllHooks in the settings is NO-GO for an autonomous run" {
+  not_wired '. + {"disableAllHooks": true}'
+}

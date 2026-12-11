@@ -1,0 +1,124 @@
+# QA run for a pull request (docs/autonomy.md). READ-ONLY BY DEFAULT: this workflow passes --dry-run (every `auto` becomes a proposal) and turns self-heal off,
+# so it reports on the pull request's tests and writes nothing to the tracker and pushes nothing. Loosen that on purpose, in this file, if you want more.
+#
+# `pull_request`, never `pull_request_target`: a pull request from a fork runs with no secrets, and this workflow then runs the tests only. The harness is never run
+# against code that a stranger wrote with credentials in the environment. A pull request counts as "from this repository" only when its head repository IS this one
+# (a comparison of names, so a deleted fork cannot pass for it).
+#
+# Names to set, in the repository's Settings (never values in this file):
+#   variables: QA_HARNESS_REPOSITORY (owner/name of the harness), QA_HARNESS_REF (a full commit sha or a version tag: the run refuses anything else), QA_CLAUDE_CLI_VERSION
+#              (an exact version, such as 2.1.294), QA_HALT (set to 1 to stop every run: the kill switch)
+#   secrets:   ANTHROPIC_API_KEY, QA_TRACKER_TOKEN (scoped to the SANDBOX project only), QA_HARNESS_TOKEN (only if the harness repository is private)
+# The install steps and the fork step assume a Node project with Playwright; change them for another stack.
+name: QA on pull request
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the older run: nothing here writes, so cancelling loses nothing. This workflow keeps no run ledger between runs, so it has no
+# cooldown or budget history: every push starts the model session (capped by --max-budget-usd), so watch the cost of a busy repository.
+concurrency:
+  group: qa-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  qa:
+    name: QA for the pull request
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      QA_HALT: ${{ vars.QA_HALT }}
+      QA_HARNESS_REPOSITORY: ${{ vars.QA_HARNESS_REPOSITORY }}
+      QA_HARNESS_REF: ${{ vars.QA_HARNESS_REF }}
+      QA_CLAUDE_CLI_VERSION: ${{ vars.QA_CLAUDE_CLI_VERSION }}
+    steps:
+      - name: Halt check
+        run: |
+          if [ "$QA_HALT" = "1" ]; then
+            echo "::notice::QA_HALT is set: this run was not started"
+            exit 0
+          fi
+          echo "QA_PROCEED=1" >> "$GITHUB_ENV"
+
+      # The harness runs with this job's secrets on a same-repository pull request, so it is pinned: a full commit sha or a version tag, never a branch and never empty.
+      - name: Check the harness pin
+        if: env.QA_PROCEED == '1'
+        run: |
+          # bash's own regex match, which anchors on the whole value (grep checks line by line, so a value with a newline in it would pass)
+          repo_ok='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
+          ref_ok='^([0-9a-f]{40}|v[0-9][A-Za-z0-9._-]*)$'
+          cli_ok='^[0-9]+[.][0-9]+[.][0-9]+$'
+          if [[ ! $QA_HARNESS_REPOSITORY =~ $repo_ok ]]; then
+            echo "::error::the variable QA_HARNESS_REPOSITORY must be owner/name"; exit 1
+          fi
+          if [[ ! $QA_HARNESS_REF =~ $ref_ok ]]; then
+            echo "::error::the variable QA_HARNESS_REF must be a full commit sha or a version tag such as v1.2.0, not a branch and not empty (a sha is the only pin that cannot be moved)"; exit 1
+          fi
+          if [[ ! $QA_CLAUDE_CLI_VERSION =~ $cli_ok ]]; then
+            echo "::error::the variable QA_CLAUDE_CLI_VERSION must be an exact version such as 2.1.294"; exit 1
+          fi
+      - uses: actions/checkout@v4
+        if: env.QA_PROCEED == '1'
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        if: env.QA_PROCEED == '1'
+        with:
+          repository: ${{ vars.QA_HARNESS_REPOSITORY }}
+          ref: ${{ vars.QA_HARNESS_REF }}
+          path: .qa-harness
+          persist-credentials: false
+          token: ${{ secrets.QA_HARNESS_TOKEN || github.token }}
+
+      - uses: actions/setup-node@v4
+        if: env.QA_PROCEED == '1'
+        with:
+          node-version: '22'
+
+      - name: Install the project's dependencies
+        if: env.QA_PROCEED == '1'
+        run: npm ci
+
+      - name: Install the model CLI (a pinned version)
+        if: env.QA_PROCEED == '1' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        run: npm install --global "@anthropic-ai/claude-code@$QA_CLAUDE_CLI_VERSION"
+
+      # Same-repository pull requests only: the secrets exist only there, so this step is the one that may start the model and read the tracker.
+      - name: Run (same-repository pull request)
+        if: env.QA_PROCEED == '1' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        env:
+          CLAUDE_PROJECT_DIR: ${{ github.workspace }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          # setup-ci: tracker token (the variable name is ticketSource.<type>.tokenEnvVar in qa-config.json, and it must be set there: the GitHub adapter otherwise falls back to GH_TOKEN, which cannot write issues)
+          QA_TRACKER_TOKEN: ${{ secrets.QA_TRACKER_TOKEN }}
+        run: |
+          set +e
+          bash .qa-harness/scripts/run-autonomous.sh pr "$PR_NUMBER" --config "$GITHUB_WORKSPACE/qa-config.json" --dry-run --tier healTests=off -- --framework playwright
+          code=$?
+          # 3 = halted by the kill switch, 4 = refused to start: neither is a failure of the tests
+          if [ "$code" -eq 3 ] || [ "$code" -eq 4 ]; then echo "::notice::run ended with exit $code (halted or refused), not a test failure"; exit 0; fi
+          exit "$code"
+
+      # A pull request from a fork, or one opened by Dependabot (which gets no secrets either): the tests run and nothing else does.
+      - name: Run the tests only (pull request from a fork)
+        if: env.QA_PROCEED == '1' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')
+        run: npx playwright test
+
+      - name: Keep the results
+        if: always() && env.QA_PROCEED == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-results
+          path: |
+            qa-results/
+            .qa-ledger/proposals/
+          if-no-files-found: ignore
+          include-hidden-files: true   # .qa-ledger starts with a dot, and upload-artifact skips hidden files unless told to
+          retention-days: 14

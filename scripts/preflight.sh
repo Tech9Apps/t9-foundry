@@ -123,6 +123,61 @@ else
   fi
 fi
 
+# ── Autonomy tiers ───────────────────────────────────────────────────────────
+# A block that names a tier outside off/propose/auto, or an action that does not exist, is a no-go: an unattended run must not guess what "yes" meant.
+# The block is optional, and a project without it runs every action as `propose` (docs/phase-4-design.md, "Tiers and configuration").
+if [ "$(jq -r 'has("autonomy")' "$CFG")" = "true" ]; then
+  if ! command -v node >/dev/null 2>&1 || [ ! -f "$REPO_ROOT/scripts/autonomy/lib/tiers.js" ]; then
+    warn "autonomy block not validated (node or scripts/autonomy/lib/tiers.js not found)" "install Node >= 22 so the tiers are checked before a run"
+  elif AUTONOMY_OUT=$(node -e '
+    const { autonomyConfig, ACTIONS } = require(process.argv[1]);
+    try {
+      const c = autonomyConfig({ configPath: process.argv[2], env: {} });
+      console.log(ACTIONS.map((a) => a + "=" + c.actions[a]).join(" ") + (c.dryRun ? " (dry run)" : ""));
+    } catch (e) { console.error(e.message); process.exit(1); }
+  ' "$REPO_ROOT/scripts/autonomy/lib/tiers.js" "$CFG" 2>&1); then
+    ok "autonomy tiers: $AUTONOMY_OUT"
+  else
+    fail "$AUTONOMY_OUT" "fix the autonomy block in qa-config.json (the tiers are off, propose, auto)"
+  fi
+fi
+
+# ── Autonomous runs: the gate is wired, and the ledger can be written ─────────
+# An unattended run is only as safe as the hooks that load in its sessions. The hooks are wired in .claude/settings.json; a copy of the harness with a hook taken out of it,
+# or a hook file missing, would run with nothing between a model and the tracker. Only an autonomous run needs this: an interactive session keeps its prompts.
+if [ "${QA_AUTONOMOUS:-}" = "1" ]; then
+  SETTINGS="$REPO_ROOT/.claude/settings.json"
+  if [ ! -f "$SETTINGS" ] || ! jq -e . "$SETTINGS" >/dev/null 2>&1; then
+    fail ".claude/settings.json is missing or not valid JSON — the hooks are not wired" "restore .claude/settings.json from the harness"
+  else
+    if [ "$(jq -r '.disableAllHooks == true' "$SETTINGS" 2>/dev/null)" = "true" ]; then fail "disableAllHooks is true in .claude/settings.json — no hook runs" "remove it"; fi
+    for pair in "Bash:prod-guard.sh:production guard" "Bash:tier-guard.sh:tier gate" "Write:tier-guard.sh:tier gate (file writes)"; do
+      matcher="${pair%%:*}"; rest="${pair#*:}"; hook="${rest%%:*}"; label="${rest#*:}"
+      # exactly the entry the harness ships: the matcher has this tool as a member (not a substring), the hook is a plain command with no condition, and it runs this file and nothing else
+      wired=$(jq -r --arg m "$matcher" --arg h "$hook" '[.hooks.PreToolUse[]? | select((.matcher // "") | split("|") | index($m)) | .hooks[]? | select(.type == "command" and (has("if") | not) and .command == ("bash \"$CLAUDE_PROJECT_DIR/hooks/" + $h + "\""))] | length > 0' "$SETTINGS" 2>/dev/null || echo false)
+      if [ "$wired" != "true" ]; then
+        fail "the $label ($hook) is not wired for $matcher in .claude/settings.json" "restore the PreToolUse hook entry from the harness"
+      elif [ ! -f "$REPO_ROOT/hooks/$hook" ]; then
+        fail "hooks/$hook is missing" "restore it from the harness"
+      else
+        ok "the $label is wired ($hook, $matcher)"
+      fi
+    done
+  fi
+fi
+
+# A ledger the run cannot write to is a run that cannot tell a repeat from a new write: say so before it starts.
+if [ "${QA_AUTONOMOUS:-}" = "1" ] && [ "$(jq -r 'has("ledger")' "$CFG")" = "true" ]; then
+  LEDGER_DIR=$(jq -r '.ledger.dir // ".qa-ledger"' "$CFG")
+  case "$LEDGER_DIR" in /*) ;; *) LEDGER_DIR="$(cd "$(dirname "$CFG")" && pwd)/$LEDGER_DIR" ;; esac
+  if mkdir -p "$LEDGER_DIR" 2>/dev/null && probe="$LEDGER_DIR/.preflight-probe.$$" && : > "$probe" 2>/dev/null; then
+    rm -f "$probe"
+    ok "run ledger is writable ($LEDGER_DIR)"
+  else
+    fail "the run ledger directory is not writable: $LEDGER_DIR" "fix its permissions, or set ledger.dir in qa-config.json"
+  fi
+fi
+
 # ── Ticket source credentials ────────────────────────────────────────────────
 TYPE=$(jq -r '.ticketSource.type // "none"' "$CFG")
 check_token() { # <default-env-var>

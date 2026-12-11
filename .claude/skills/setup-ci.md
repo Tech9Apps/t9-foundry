@@ -6,6 +6,17 @@ Generate or extend a CI workflow to automatically run e2e tests against the stag
 
 Trigger phrases: "set up CI", "generate CI workflow", "add CI", "add GitHub Actions", "add e2e to my pipeline", "add e2e to CI", "automate test runs", "/setup-ci"
 
+## Autonomous runs (optional)
+
+If the engineer asks for unattended runs (a nightly run, a run when a ticket is labelled ready for QA, or a run per pull request), install from `templates/ci/` in this harness instead of the e2e job below. Read `docs/autonomy.md` first and tell the engineer it is verified against mocks only.
+
+1. Ask which: `qa-nightly.yml`, `qa-on-ticket.yml`, `qa-on-pr.yml` (any mix). GitHub Actions only; for GitLab or Bitbucket say these templates are not available yet.
+2. Copy each chosen file to `{codeRepository.localPath}/.github/workflows/` unchanged except: the cron line of the nightly one (ask for a time), the `framework` after `--framework` in the `Run` step (from `testFramework.type`), and, for a project that is not Node, the `setup-node` and `npm ci` steps and the fork step's `npx playwright test` in `qa-on-pr.yml` (from the framework table below). The project must commit its own `qa-config.json` (names of variables only, never values) and set `codeRepository.localPath` to `.` in it, because the workflows read `$GITHUB_WORKSPACE/qa-config.json`.
+3. Under the marker comment `# setup-ci: tracker token`, set the environment variable NAME to the one in `ticketSource.<type>.tokenEnvVar` in `qa-config.json` (if it is unset there, set it to `QA_TRACKER_TOKEN`: the GitHub adapter otherwise falls back to the job's `GH_TOKEN`, which cannot write issues) (keep `${{ secrets.QA_TRACKER_TOKEN }}` as the value's source, or rename the secret to match, but never write a value).
+4. Never edit the halt check, the `concurrency:` group, the `permissions:` block, or add an event-data expression inside a `run:` line: `tests/autonomy/templates.test.js` exists to refuse each of those.
+5. Tell the engineer to set, as NAMES in the repository settings: variables `QA_HARNESS_REPOSITORY`, `QA_HARNESS_REF` (a full commit sha or a version tag: the run refuses anything else), `QA_CLAUDE_CLI_VERSION` (an exact version) and `QA_HALT`; secrets `ANTHROPIC_API_KEY`, `QA_TRACKER_TOKEN` (scoped to the sandbox project only), optionally `QA_SLACK_WEBHOOK`, and `QA_HARNESS_TOKEN` only if the harness repository is private; and the repository setting "Allow GitHub Actions to create and approve pull requests" (without it a heal cannot be opened as a pull request). Do not ask for or handle the values.
+6. Remind them the run writes only what the `autonomy` block allows (no block means proposals only) and that `QA_HALT=1` stops new runs.
+
 ## Steps
 
 1. **Read config**
