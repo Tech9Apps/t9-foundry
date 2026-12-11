@@ -39,6 +39,7 @@ const { classify, makeKeyer, parseTrustedFormats } = require('./classify');
 const { analyzeLocator } = require('./locators');
 const { isLocatorError, extractTestId, evidenceText } = require('./lib/text');
 const { plan, connectIfNeeded, writeCommentInputs, isValidRunId } = require('./plan');
+const { runKindArg } = require('../quarantine/config');
 const { triageConfig, MAX_RERUNS, LIMITS, isInt, checkTriageFlags } = require('./lib/config');
 const { usage, writeJson, parseFlags } = require('../lib/cli');
 const { heal, eligible } = require('./heal');
@@ -79,6 +80,8 @@ const FLAGS = {
   '--ticket': { key: 'ticket' },
   '--max-wall-clock-ms': { key: 'maxWallClockMs', parse: Number },
   '--cooldown-minutes': { key: 'cooldownMinutes', parse: Number },
+  '--run-kind': { key: 'runKind', parse: runKindArg },
+  '--quarantine-base': { key: 'quarantineBase' },
 };
 
 function parseArgs(argv) {
@@ -134,7 +137,8 @@ function clearStale(out, warnings) {
     }
   }
 }
-const needsTriage = (t) => t.status === 'failed' || t.flaky;
+// a quarantined test still runs and is still recorded, but neither its failure nor its flakiness is triaged (scripts/results/run.js marks it)
+const needsTriage = (t) => !t.quarantined && (t.status === 'failed' || t.flaky);
 
 // What the ledger remembers of one verdict, for the run summary (scripts/report.js): the fingerprint token, the decision, the plan's step, and (cut to what a summary needs, so a
 // record stays well under its size limit) the test and the rule. When the plan found a tracker item for it (an open report to comment on, a fixed one this regresses, a dismissed one),
@@ -169,7 +173,7 @@ async function runLoop(opts, { env = process.env, fetch = globalThis.fetch, runR
   const warnings = [];
   const journal = ctx.ledger ? healJournal({ ledger: ctx.ledger, runId, maxAttempts: cfg.selfHeal.maxAttemptsPerFingerprint, windowDays: cfg.selfHeal.attemptWindowDays, now, warn: ctx.warn }) : undefined;
   const base = [...(opts.framework ? ['--framework', opts.framework] : []), ...(opts.testDir ? ['--test-dir', opts.testDir] : []), ...(opts.configFile ? ['--config-file', opts.configFile] : []),
-    ...(opts.cwd ? ['--cwd', opts.cwd] : []), ...(opts.config ? ['--config', opts.config] : []), ...(opts.timeoutMs ? ['--timeout-ms', String(opts.timeoutMs)] : []), '--quiet'];
+    ...(opts.cwd ? ['--cwd', opts.cwd] : []), ...(opts.config ? ['--config', opts.config] : []), ...(opts.runKind ? ['--run-kind', opts.runKind] : []), ...(opts.quarantineBase ? ['--quarantine-base', opts.quarantineBase] : []), ...(opts.timeoutMs ? ['--timeout-ms', String(opts.timeoutMs)] : []), '--quiet'];
   const specArgs = (specs) => specs.flatMap((s) => ['--spec', s]);
 
   // What an EARLIER run left in <out> would be read as this run's: re-runs (the prose says "one --rerun per rerun-<k> directory that exists"), locator
@@ -185,7 +189,7 @@ async function runLoop(opts, { env = process.env, fetch = globalThis.fetch, runR
     for (const t of tests) {
       if (recorded >= MAX_RECORDED_RESULTS) { if (recorded === MAX_RECORDED_RESULTS) { recorded += 1; ctx.warn(`the ledger holds only the first ${MAX_RECORDED_RESULTS} test results of this run`); } return; }
       recorded += 1;
-      ctx.record('test.result', { spec: t.file || '', name: t.name, status: t.status, phase, ...(Number.isFinite(t.durationMs) ? { durationMs: t.durationMs } : {}), ...(t.flaky ? { flaky: true } : {}) });
+      ctx.record('test.result', { spec: t.file || '', name: t.name, status: t.status, phase, ...(Number.isFinite(t.durationMs) ? { durationMs: t.durationMs } : {}), ...(t.flaky ? { flaky: true } : {}), ...(t.quarantined ? { quarantined: true } : {}) });
     }
   };
 
@@ -204,7 +208,7 @@ async function runLoop(opts, { env = process.env, fetch = globalThis.fetch, runR
   if (first.doc.warnings && first.doc.warnings.length) warnings.push(...first.doc.warnings.map((w) => `main run: ${w}`));
   const targets = main.tests.filter(needsTriage);
   if (!targets.length) {
-    return { code: 0, doc: { ok: true, data: { status: 'green', runId, totals: main.totals, ...(warnings.length ? { warnings } : {}) } } };
+    return { code: 0, doc: { ok: true, data: { status: 'green', runId, totals: main.totals, ...(main.quarantine ? { quarantine: main.quarantine } : {}), ...(warnings.length ? { warnings } : {}) } } };
   }
 
   // The whole-run wall-clock budget: checked BEFORE each step that costs time or reaches outside (the re-runs, the plan's tracker search, self-heal), never in the
@@ -329,7 +333,7 @@ async function runLoop(opts, { env = process.env, fetch = globalThis.fetch, runR
     doc: {
       ok: true,
       data: {
-        status: 'triaged', runId, totals: main.totals, runs: 1 + rerunResults.length, preflight, settings, ...(rerunNotes.length ? { rerunNotes } : {}),
+        status: 'triaged', runId, totals: main.totals, ...(main.quarantine ? { quarantine: main.quarantine } : {}), runs: 1 + rerunResults.length, preflight, settings, ...(rerunNotes.length ? { rerunNotes } : {}),
         summary: report.summary,
         verdicts: report.verdicts.map((v) => ({ test: v.test.name, key: v.key, class: v.class, rule: v.rule, confidence: v.confidence, action: v.action, ...(v.cap ? { cap: v.cap } : {}), ...(v.reason ? { reason: v.reason } : {}), ...(stepOf.has(v.key) ? { step: stepOf.get(v.key) } : {}), ...(v.proposal ? { proposal: v.proposal } : {}), ...(healedKeys.has(v.key) ? { healed: true } : {}) })),
         ...(healResult ? { heal: healResult } : {}),

@@ -34,3 +34,45 @@ teardown() {
   [ "$status" -eq 0 ]
   [[ "$output" =~ "# fail 0" ]]
 }
+
+@test "marking a run's tests against the list (by spec and name, repository-relative, copies not edits) and summarising them pass their tests" {
+  run node_tests mark.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "reading the list from the working tree or from the base ref (a pull request run never reads its own changes) passes its tests, with real git" {
+  run node_tests load.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "run.js honours the list: failures leave the totals, an unreadable list quarantines nothing, the runner's exit code is judged by what it reported" {
+  run node_tests run-quarantine.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "a quarantined failure is left out of classify, the re-runs, the plan, the heal's regression check, and is still recorded in the ledger" {
+  run node_tests triage-discount.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "the run summary lists quarantined tests under their own heading, escaped like every other cell" {
+  run node_tests summary.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "publish-heal.js publishes a heal or a quarantine branch under that action's own tier, and refuses an ambiguous or unkept one, with real git" {
+  run node_tests publish.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "the tier gate protects the list (and a moved list) and the quarantine machinery, and denies a model's call of apply.js" {
+  run node_tests gate.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}

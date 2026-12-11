@@ -214,7 +214,7 @@
           "additionalProperties": false,
           "properties": {
             "file": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^(?!/|[A-Za-z]:)(?!(\\./)*(\\.[Qq][Aa]-[Ll][Ee][Dd][Gg][Ee][Rr]|\\.[Gg][Ii][Tt])/)(?!(.*/)?\\.\\.(/|$))[^\\\\\\u0000]*\\.json$", "default": "qa-quarantine.json", "description": "The list, relative to the repository: a .json file that stays inside it and is not under .qa-ledger or .git." },
-            "readFrom": { "enum": ["base", "worktree"], "description": "Where a run reads the list. Default: base for a pull request run (so a change cannot quarantine its own failing tests), worktree for every other kind." },
+            "readFrom": { "enum": ["base", "worktree"], "description": "Where a run reads the list: base (the base branch via git) or worktree. A pull request run ALWAYS reads the base, whatever this says: a change cannot quarantine its own failing tests, nor switch that off in its own qa-config.json. Default: worktree for every other kind." },
             "minRate": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.3, "description": "A test is proposed when it flips at least this share of its last minRuns runs." },
             "minRuns": { "type": "integer", "minimum": 2, "maximum": 200, "default": 20, "description": "Completed runs needed before a test can be proposed (fewer is noise), and how many are counted." },
             "maxFraction": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.05, "description": "At most this share of the suite may be quarantined (or maxTests, whichever is smaller). Over it, nothing is proposed and the report says why: a wave of flakes looks like a regression." },

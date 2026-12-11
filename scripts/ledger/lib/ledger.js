@@ -44,7 +44,7 @@ const NOFOLLOW = fs.constants.O_NOFOLLOW || 0; // not on Windows; there it is si
 // which a test holds to this table) is the whole truth about what a record can contain.
 const TYPES = {
   'run.start': { framework: 'string?', source: 'string?', ticket: 'string?', pid: 'number', host: 'string', config: 'object?' },
-  'test.result': { spec: 'string', name: 'string', status: 'string', phase: 'string', durationMs: 'number?', flaky: 'boolean?' },
+  'test.result': { spec: 'string', name: 'string', status: 'string', phase: 'string', durationMs: 'number?', flaky: 'boolean?', quarantined: 'boolean?' },
   // test, rule, item and itemFrom are what a run summary needs to say which test, why, and which tracker item (found by the tracker, or by this ledger) the plan found
   verdict: { token: 'string', class: 'string', confidence: 'number', action: 'string', step: 'string?', test: 'string?', rule: 'string?', item: 'string?', itemFrom: 'string?' },
   'action.claimed': { key: 'string', step: 'string', target: 'string?' },

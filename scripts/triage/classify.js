@@ -107,7 +107,7 @@ function gatherAttempts(runs, keyer) {
   const map = new Map();
   runs.forEach((run, i) => {
     for (const raw of run.tests) {
-      if (raw.status === 'skipped') continue;
+      if (raw.status === 'skipped' || raw.quarantined) continue; // a quarantined test's failure is not triaged (docs/phase-5-design.md)
       const key = keyer.keyOf(raw);
       const t = keyer.withFile(raw);
       if (!map.has(key)) map.set(key, { key, attempts: [] });
@@ -120,7 +120,7 @@ function gatherAttempts(runs, keyer) {
 // Many tests failing with the SAME error: an outage, or one real regression that everything trips on. Only the
 // signatures that account for most of a mostly-failed run qualify.
 function blastSignatures(run) {
-  const real = run.tests.filter((t) => t.status !== 'skipped');
+  const real = run.tests.filter((t) => t.status !== 'skipped' && !t.quarantined);
   const failed = real.filter((t) => t.status === 'failed');
   if (failed.length < 3 || failed.length / real.length < 0.5) return new Set();
   const counts = new Map();

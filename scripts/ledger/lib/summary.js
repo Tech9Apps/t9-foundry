@@ -124,6 +124,14 @@ function summarize({ runId, events, audit = [], flake = [], problems = [], audit
   const totals = end && end.counts && typeof end.counts === 'object' ? end.counts : { total: main.length, passed: counted('passed'), failed: counted('failed'), skipped: counted('skipped') };
   const failed = Number.isFinite(totals.failed) ? totals.failed : counted('failed');
 
+  // the tests on the quarantine list, by their main-run result (a re-run repeats a test, so it is not counted twice): they ran, but their failure did not count
+  const quarantined = { failed: 0, passed: 0, skipped: 0, tests: [] };
+  for (const e of main) {
+    if (e.quarantined !== true) continue;
+    if (e.status === 'failed') quarantined.failed += 1; else if (e.status === 'passed') quarantined.passed += 1; else quarantined.skipped += 1;
+    if (quarantined.tests.length < QUARANTINE_LISTED) quarantined.tests.push({ spec: e.spec, name: e.name, status: e.status });
+  }
+
   const verdicts = ev.filter((e) => e.type === 'verdict').map((v) => {
     const write = WRITES.has(v.step) ? writesFor(auditIndex, v.token, runId, v.step) : { state: 'none' };
     return { token: v.token, test: v.test, rule: v.rule, class: v.class, confidence: v.confidence, action: v.action, step: v.step, item: v.item, itemFrom: v.itemFrom, write, outcome: outcomeOf(v, write, { auditDamaged }) };
@@ -165,12 +173,13 @@ function summarize({ runId, events, audit = [], flake = [], problems = [], audit
   return {
     runId, started: start ? start.ts : null, ended: end ? end.ts : null, framework: start && start.framework || null, ticket: start && start.ticket || null,
     finished, exit, complete: end ? end.complete === true : false, outcome, durationMs, totals, runs: phases.length, spent, stoppedBy,
-    verdicts, flaky, heals, warnings: ev.filter((e) => e.type === 'warning').map((w) => (w.truncated ? `${w.message} (cut: the record was too long)` : w.message)),
+    verdicts, flaky, heals, quarantined, warnings: ev.filter((e) => e.type === 'warning').map((w) => (w.truncated ? `${w.message} (cut: the record was too long)` : w.message)),
     problems: problems.map(String),
     green: Boolean(start) && finished && exit === 0 && end.complete === true && failed === 0 && !noTests && stoppedBy.length === 0 && problems.length === 0 && !verdicts.some((v) => v.outcome.waiting || v.outcome.unknown),
   };
 }
 
+const QUARANTINE_LISTED = 100;
 const spendLine = (s) => [`wall clock ${s.wallClockMs === null ? 'not measured' : duration(s.wallClockMs)}`, `turns ${s.turns === null ? 'not measured' : s.turns}`, `cost ${s.costUsd === null ? 'not measured' : `$${s.costUsd.toFixed(2)}`}`].join(' · ');
 const pct = (r) => `${Math.round(r * 100)}%`;
 
@@ -207,7 +216,7 @@ function renderMarkdown(m) {
     ['Started', m.started ? cell(m.started) : 'not recorded'],
     ['Finished', m.finished ? `${cell(m.ended)} (exit ${num(m.exit)}${m.complete ? ', complete' : ', not complete'})` : 'no'],
     ['Duration', duration(m.durationMs)],
-    ['Tests', `${num(t.total)} total, ${num(t.passed)} passed, ${num(t.failed)} failed${t.skipped ? `, ${num(t.skipped)} skipped` : ''}${t.flaky ? `, ${num(t.flaky)} flaky` : ''}`],
+    ['Tests', `${num(t.total)} total, ${num(t.passed)} passed, ${num(t.failed)} failed${t.quarantined ? `, ${num(t.quarantined)} quarantined` : ''}${t.skipped ? `, ${num(t.skipped)} skipped` : ''}${t.flaky ? `, ${num(t.flaky)} flaky` : ''}`],
     ['Runs the verdicts rest on', m.runs ? `${m.runs} (the main run${m.runs > 1 ? ` and ${m.runs - 1} re-run${m.runs > 2 ? 's' : ''}` : ''})` : 'none recorded'],
     ['Spent', spendLine(m.spent)],
   ];
@@ -217,6 +226,13 @@ function renderMarkdown(m) {
     out.push(`### Verdicts (${m.verdicts.length})`, '', '| Test | Class | Confidence | Rule | What happened |', '|---|---|---|---|---|');
     for (const v of m.verdicts.slice(0, MAX_ROWS)) out.push(`| ${cell(v.test || v.token)} | ${cell(v.class)} | ${pct(v.confidence)} ${v.action === 'act' ? '(acted on)' : '(proposed)'} | ${cell(v.rule || '')} | ${v.outcome.text} |`);
     if (m.verdicts.length > MAX_ROWS) out.push('', `…and ${m.verdicts.length - MAX_ROWS} more failure(s) not listed.`);
+    out.push('');
+  }
+  const qn = m.quarantined.failed + m.quarantined.passed + m.quarantined.skipped;
+  if (qn) {
+    out.push(`### Quarantined (${qn})`, '', `Quarantined: failed ${m.quarantined.failed}, passed ${m.quarantined.passed}${m.quarantined.skipped ? `, skipped ${m.quarantined.skipped}` : ''}. These tests ran, but their failures are not counted, not filed as bugs and not healed (the list is qa-quarantine.json, changed by pull request only).`, '');
+    for (const q of m.quarantined.tests.slice(0, MAX_LINES)) out.push(`- ${cell(q.name)} (${cell(q.spec || 'no file')}): ${cell(q.status)}`);
+    if (qn > Math.min(m.quarantined.tests.length, MAX_LINES)) out.push(`- …and ${qn - Math.min(m.quarantined.tests.length, MAX_LINES)} more.`);
     out.push('');
   }
   if (m.flaky.length) {
@@ -243,6 +259,7 @@ function renderMarkdown(m) {
 function renderSlack(m, { max = 3000 } = {}) {
   const t = m.totals;
   const lines = [`*QA run ${plain(m.runId)}: ${m.outcome}*`, `${num(t.total)} tests, ${num(t.passed)} passed, ${num(t.failed)} failed · ${duration(m.durationMs)} · ${spendLine(m.spent)}`];
+  if (m.quarantined.failed + m.quarantined.passed + m.quarantined.skipped) lines.push(`quarantined: ${m.quarantined.failed} failed, ${m.quarantined.passed} passed (not counted as failures)`);
   for (const v of m.verdicts.slice(0, 15)) lines.push(`• ${plain(v.test || v.token, 100)} (${plain(v.class, 30)}, ${pct(v.confidence)}): ${v.outcome.text}`);
   if (m.verdicts.length > 15) lines.push(`…and ${m.verdicts.length - 15} more failure(s).`);
   for (const w of m.warnings.slice(0, 5)) lines.push(`warning: ${plain(w, 200)}`);

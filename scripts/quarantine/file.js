@@ -148,4 +148,4 @@ function applyChanges(entries, changes, { now = Date.now, by = 'policy' } = {}) 
   return { entries: out.sort(order), applied, skipped };
 }
 
-module.exports = { read, write, serialize, parse, applyChanges, normalizeSpec, keyOf, VERSION, MAX_ENTRIES };
+module.exports = { read, write, serialize, parse, applyChanges, normalizeSpec, keyOf, VERSION, MAX_ENTRIES, MAX_FILE_BYTES };

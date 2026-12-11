@@ -168,6 +168,10 @@
         "flaky": {
           "type": "boolean",
           "description": "the runner itself called this test flaky (it passed after retries within the run)"
+        },
+        "quarantined": {
+          "type": "boolean",
+          "description": "the test is on the quarantine list: it ran and is recorded, but its failure did not count (docs/phase-5-design.md)"
         }
       }
     },

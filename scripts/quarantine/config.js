@@ -40,11 +40,19 @@ function validate(block, where) {
   return out;
 }
 
-// Where a run reads the list from: a pull request run reads it from the BASE branch (otherwise a change could quarantine its own failing tests in the very pull
-// request that breaks them); every other kind reads its working tree. A project may say otherwise.
-function resolveReadFrom(config, kind) {
-  if (config.readFrom) return config.readFrom;
-  return kind === 'pr' ? 'base' : 'worktree';
+// The kinds of run (the launcher's own). A kind that is not one of these is refused where it is given, because anything but "pr" reads the working tree.
+const RUN_KINDS = ['pr', 'nightly', 'ticket'];
+function runKindArg(v, flag) {
+  if (!RUN_KINDS.includes(v)) throw usage(`${flag} must be one of ${RUN_KINDS.join(', ')}`);
+  return v;
 }
 
-module.exports = { validate, resolveReadFrom, DEFAULTS, LIMITS, READ_FROM };
+// Where a run reads the list from: a pull request run ALWAYS reads it from the BASE branch (otherwise a change could quarantine its own failing tests in the very pull
+// request that breaks them, and it could not be allowed to switch that off in its own qa-config.json either); every other kind reads its working tree unless the project
+// says base.
+function resolveReadFrom(config, kind) {
+  if (kind === 'pr') return 'base';
+  return config.readFrom || 'worktree';
+}
+
+module.exports = { validate, resolveReadFrom, isSafeFile, runKindArg, RUN_KINDS, DEFAULTS, LIMITS, READ_FROM };

@@ -72,7 +72,7 @@ describe('the block', () => {
     assert.equal(resolveReadFrom(c, 'pr'), 'base');
     assert.equal(resolveReadFrom(c, 'nightly'), 'worktree');
     assert.equal(resolveReadFrom(c, 'ticket'), 'worktree');
-    assert.equal(resolveReadFrom(validate({ readFrom: 'worktree' }, 'x'), 'pr'), 'worktree');
+    assert.equal(resolveReadFrom(validate({ readFrom: 'worktree' }, 'x'), 'pr'), 'base', 'a pull request cannot opt out of the base read through its own config');
     assert.equal(resolveReadFrom(validate({ readFrom: 'base' }, 'x'), 'nightly'), 'base');
   });
 });

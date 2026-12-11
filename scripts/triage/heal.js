@@ -259,7 +259,8 @@ async function heal({ report, cwd, runId, paths, maxFiles = 5, maxLines = 20, br
     const before = mainRun ? mainRun.tests : [];
     const passedBefore = new Set(before.filter((t) => t.status === 'passed').map(identity));
     const failedBefore = new Set(before.filter((t) => t.status === 'failed').map(identity));
-    const regressed = result.tests.filter((t) => t.status === 'failed' && !failedBefore.has(identity(t)));
+    // a quarantined test is known to fail now and then: it failing in the validation run is not the rename's doing
+    const regressed = result.tests.filter((t) => t.status === 'failed' && !t.quarantined && !failedBefore.has(identity(t)));
     if (regressed.length) throw new Refused(`the rename broke ${regressed.map((t) => `${identity(t)}, which ${passedBefore.has(identity(t)) ? 'passed' : 'had not failed'} before`).join('; ')}`);
     // root is git's own (resolved) toplevel and the specs were normalised to real paths above, so a plain relative path is already right
     const validated = { scope: helperEdited ? 'selection' : 'specs', specs: specs.map((sp) => path.relative(root, sp)), passed: result.totals.passed, failed: result.totals.failed };

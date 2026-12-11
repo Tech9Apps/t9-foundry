@@ -9,7 +9,7 @@
 //   1. the kill switch (QA_KILL=1, or a .qa-halt file next to qa-config.json) denies every command that writes
 //   2. a config it cannot read, or an `autonomy` block it cannot use, denies every command (fail closed, as prod-guard does)
 //   3. the command is parsed into words, never matched as a raw string, and each simple command is classified: a read or a local run (allowed), or a
-//      write that belongs to one action (draftTests, postTests, postResults, fileBug, healTests) or to none (always denied: push, an arbitrary API write)
+//      write that belongs to one action (draftTests, postTests, postResults, fileBug, healTests, quarantine) or to none (always denied: push, an arbitrary API write)
 //   4. a write is allowed only at tier `auto` (after --tier tightening and dry-run, from QA_TIERS and QA_DRY_RUN); `propose` and `off` deny
 //   5. when the run's context was resolved inline (QA_CONTEXT_MODE=inline) every write is denied, whatever the config says (plan finding F6)
 //   An allowed write leaves a gate.allow record in the ledger's audit.jsonl first: no audit record, no write.
@@ -22,6 +22,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { ACTIONS, TIERS, autonomyConfig, parseTierFlags, resolve, looseness } = require('../../scripts/autonomy/lib/tiers');
 const { ledgerConfig } = require('../../scripts/ledger/lib/config');
+const { isSafeFile: isSafeQuarantineFile } = require('../../scripts/quarantine/config');
 
 const MAX_DEPTH = 6;
 const MAX_COMMAND_BYTES = 256 * 1024;
@@ -155,6 +156,7 @@ const SCRIPTS = [
   { id: 'approve', suffix: 'scripts/autonomy/approve.js', base: 'approve.js' },
   { id: 'act', suffix: 'scripts/autonomy/act.js', base: 'act.js' },
   { id: 'publish-heal', suffix: 'scripts/autonomy/publish-heal.js', base: 'publish-heal.js' },
+  { id: 'quarantine-apply', suffix: 'scripts/quarantine/apply.js', base: 'apply.js' },
   { id: 'launch', suffix: 'scripts/autonomy/launch.js', base: 'launch.js' },
   { id: 'launch', suffix: 'scripts/run-autonomous.sh', base: 'run-autonomous.sh' },
 ];
@@ -227,6 +229,8 @@ function classifyScript(script, args, out) {
   // An approval is a person's decision about a proposal. A model that could run it would be approving its own proposals, so no tier allows it, not even `auto`.
   // A run is started by a person or a trigger (CI). A model session that could start one could start it with other tiers, other flags, or as a way round a halt that ends this one.
   if (script.id === 'launch') { out.push(finding([], script.id, 'launch', { deny: 'launcher' })); return; }
+  // The quarantine list is changed by a pull request, written only by apply.js, which the launcher or approve.js runs. A model that could run it could add a test to the list and silence the failure it was asked to look at.
+  if (script.id === 'quarantine-apply') { out.push(finding([], script.id, 'apply', { deny: 'quarantine-apply' })); return; }
   if (script.id === 'approve') { out.push(finding([], script.id, 'approve', { deny: 'approval' })); return; }
   if (script.id === 'tracker-cli') {
     const op = positionals(args, TRACKER_VALUE_FLAGS)[0];
@@ -246,7 +250,9 @@ function classifyScript(script, args, out) {
   } else if (script.id === 'act') {
     known(['postResults', 'fileBug'], 'act'); // it files bugs and comments on them: a comment is both, so the stricter tier governs, as for cli.js comment
   } else if (script.id === 'publish-heal') {
-    if (!hasFlag(args, '--preview', PUBLISH_VALUE_FLAGS)) known(['healTests'], 'publish'); // it pushes a heal branch and opens a pull request; --preview only checks
+    // it pushes a branch the harness kept (a heal, or a quarantine change) and opens a pull request; --preview only checks. The gate asks for healTests, which is stricter than the
+    // branch's own tier: the script then checks the tier of the action that kept the branch, so a quarantine branch needs both to be auto when a model runs it
+    if (!hasFlag(args, '--preview', PUBLISH_VALUE_FLAGS)) known(['healTests'], 'publish');
   } else if (script.id === 'smoke') {
     if (args.includes('--yes')) known(['postTests', 'fileBug', 'postResults'], 'smoke'); // it creates real items and comments in the configured tracker: all three tiers must be auto
   }
@@ -412,13 +418,15 @@ function stripRedirects(words) {
 }
 
 // Names the model must never be the one to change: the tiers, the kill switch, the ledger. A command that would write to one is refused, whatever its tier.
-const PROTECTED = new Set(['qa-config.json', '.qa-halt', '.qa-ledger']);
+const PROTECTED = new Set(['qa-config.json', '.qa-halt', '.qa-ledger', 'qa-quarantine.json']);
 const MUTATORS = new Set(['rm', 'mv', 'cp', 'ln', 'tee', 'truncate', 'dd', 'chmod', 'chown', 'touch', 'install', 'shred', 'unlink', 'rmdir', 'sed', 'perl', 'ed', 'ex', 'vi', 'vim', 'nano', 'sponge', 'rsync', 'patch']);
 // Any part of the path: `.qa-ledger/runs/x` is inside the ledger. A project may keep its ledger somewhere else (`ledger.dir` in qa-config.json): that folder is the
 // ledger too, and it holds the audit log an approval is checked against, so it is protected by where it is, not by what it is called (resolved against the working
 // directory, through symlinks, and without regard to case: macOS ignores it). The harness's own gate code and settings are protected too: a model that could edit
 // approve.js or this hook would not need to get past them. `guard` is what the current decision was told about the project; decide() and decideFile() set it first.
-const HARNESS = /(^|\/)(scripts\/autonomy|\.claude\/settings(\.local)?\.json|hooks\/tier-guard\.sh|hooks\/lib\/tier-guard\.js)(\/|$)/;
+// and so is the quarantine machinery (the policy, the reader, the one writer) and the exploratory session's: the code that decides what is quarantined, and the hooks that fence
+// the browser, are not for a model to edit
+const HARNESS = /(^|\/)(scripts\/autonomy|scripts\/quarantine|scripts\/explore|\.claude\/settings(\.local)?\.json|hooks\/tier-guard\.sh|hooks\/lib\/tier-guard\.js|hooks\/lib\/url-guard\.js|hooks\/explore-[^/]*)(\/|$)/;
 const guard = { dirs: [], cwd: process.cwd() };
 const lower = (p) => p.toLowerCase();
 const isInside = (abs, dir) => abs === dir || abs.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
@@ -440,6 +448,15 @@ function setGuard({ configFile, cwd }) {
   guard.dirs = [];
   sawCd = false;
   if (!configFile) return;
+  // a quarantine list the project keeps under another name (triage.quarantine.file) is protected by where it is, the way a moved ledger is. The same rule as the config's own
+  // check decides whether the name is usable; an odd one protects nothing extra (the default name still does).
+  try {
+    const q = (JSON.parse(fs.readFileSync(configFile, 'utf8')).triage || {}).quarantine;
+    if (q && typeof q.file === 'string' && isSafeQuarantineFile(q.file)) {
+      const abs = path.resolve(path.dirname(configFile), q.file);
+      guard.dirs.push(lower(abs), lower(realish(abs)));
+    }
+  } catch { /* an unreadable config: the default name still protects */ }
   try {
     const { dir } = ledgerConfig({ configPath: configFile, env: {} });
     if (!dir) return;
@@ -628,6 +645,9 @@ function decide({ command, env = process.env, configPath, cwd = process.cwd() } 
     } else if (f.deny === 'launcher') {
       code = 'LAUNCHER';
       why = 'starting an autonomous run (scripts/run-autonomous.sh, scripts/autonomy/launch.js) is for a person or a trigger, never for a run: it could choose its own tiers and flags, or start a run that outlives a halt';
+    } else if (f.deny === 'quarantine-apply') {
+      code = 'QUARANTINE_WRITE';
+      why = 'writing the quarantine list (scripts/quarantine/apply.js) is for the launcher or a person\'s approval, never for a model: a model that could add a test to the list could silence the failure it was asked to look at';
     } else if (f.deny === 'approval') {
       code = 'APPROVAL';
       why = 'approving a proposal is a person\'s decision (scripts/autonomy/approve.js, run in a terminal): an autonomous run proposes and never approves, whatever its tiers';
@@ -639,7 +659,7 @@ function decide({ command, env = process.env, configPath, cwd = process.cwd() } 
       why = `${f.program} would run commands the gate has not seen (they come from a pipe). Run each command itself`;
     } else if (f.deny === 'protected') {
       code = 'PROTECTED';
-      why = `${f.program} would change qa-config.json, the kill switch (.qa-halt) or the ledger (.qa-ledger), which only a person may change`;
+      why = `${f.program} would change qa-config.json, the kill switch (.qa-halt), the ledger (.qa-ledger), the quarantine list (qa-quarantine.json) or the harness itself, which only a person may change`;
     } else if (f.deny === 'unmapped' || !f.actions.length) {
       code = 'NO_TIER';
       why = `${f.program} ${f.op || ''} is an external write that no tier covers, so an autonomous run may not do it`;
@@ -687,7 +707,7 @@ function record(result, { configPath, env }) {
 function decideFile(filePath, { configPath, cwd } = {}) {
   setGuard({ configFile: configPath && fs.existsSync(configPath) ? configPath : null, cwd });
   if (typeof filePath !== 'string') return deny('BAD_INPUT', 'BLOCKED by the tier gate: the file path in the hook input is not text.');
-  if (isProtectedPath(filePath)) return deny('PROTECTED', 'BLOCKED by the tier gate: qa-config.json, the kill switch (.qa-halt) and the ledger (.qa-ledger) can only be changed by a person, not by an autonomous run.');
+  if (isProtectedPath(filePath)) return deny('PROTECTED', 'BLOCKED by the tier gate: qa-config.json, the kill switch (.qa-halt), the ledger (.qa-ledger), the quarantine list and the harness can only be changed by a person, not by an autonomous run.');
   return { decision: 'allow', code: 'NO_WRITE', audit: [] };
 }
 
