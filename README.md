@@ -318,6 +318,7 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
     ├── evidence-capture-design.md # Carrying a failing test's page snapshot into triage: design and what changed
     ├── resume-guard-design.md  # Proposed: a retry after an unknown outcome waits out a lagging listing
     ├── phase-4-design.md       # Autonomy tiers, tier-gate hook, kill switch, launcher, CI triggers: design and what changed
+    ├── phase-5-design.md       # Quarantine, change-driven coverage, exploratory testing: design (planned, not built)
     └── model-routing-design.md # Proposed: choosing a model per stage to spend fewer tokens
 ```
 

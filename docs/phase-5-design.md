@@ -1,0 +1,421 @@
+# Phase 5 design: quarantine, change-driven coverage and exploratory testing
+
+Status: **planned, not built.** This document is the plan, written and reviewed *before* the code, so that anyone can see what was
+intended and compare it with what shipped. When the build changes the design, a "What the build changed" section is added at the bottom
+(as in [phase-4-design.md](./phase-4-design.md)); the plan above it is not rewritten.
+
+Parent plan: [v2-plan.md](./v2-plan.md), "Phase 5". Phases 0-4 are on `main` (Phase 4 merged 2026-12-11 as PR #29). Written 2026-12-11.
+The owner answered the eleven open questions at the end on 2026-12-11; the answers are decisions 10-20 below. Code starts only after this
+merges and the owner says go.
+
+## Decisions already made
+
+| # | Decision | Answer |
+|---|---|---|
+| 1 | How v2 is documented | One design doc per phase, merged to `main` before the phase's code. This is that doc for Phase 5. |
+| 2 | Verification of the build | **Mocks only**, as in Phases 1-4: the build is verified against in-process mocks, synthetic hook payloads and a fake `claude`. Nothing in this phase can be verified against a live model by the build itself; the live checks are *gates before anything is turned on*, outside the build (see "Gates before anything is turned on"). |
+| 3 | Autonomy is configuration, enforced by a hook | Per-action tiers `off \| propose \| auto`, enforced by a hook, **not** by prompt wording. New capability extends the tier table; it does not bypass it. |
+| 4 | Fail closed | An unattended run that cannot read its policy does nothing remote. |
+| 5 | New capability is off until opted into | An interactive session, and a project that does not opt in, sees no change. |
+| 6 | Exploratory findings can only *propose* bugs at first | From the parent plan: "it can only *propose* bugs initially". Made concrete below as a cap in code, not a default. |
+| 7 | Phase 5 is gated on Phase 4's acceptance scenario | **Met:** the scenario is merged and green against mocks (468 tests, PR #29). |
+| 8 | Loosening a tier | 10 autonomous runs in a row with zero unexpected denials, zero duplicates and zero reverted actions (Phase 4, decision 12). Phase 5 reuses that bar for "N clean runs" rather than inventing a second one. |
+| 9 | Pilot | `jgifford78/Closet`, a sandbox. Nothing in Phase 5 is turned on for a real team before it has run there. |
+| 10 | Scope (open question 1) | One PR for all three parts; exploratory testing is built but off by default. |
+| 11 | Quarantine storage (Q2) | A committed `qa-quarantine.json`, changed only by pull request. |
+| 12 | Quarantine numbers (Q3) | **The conservative set, not the first proposal:** `minRate` 0.3 over `minRuns` 20; cap 5% of the suite or 3 tests, whichever is smaller; lifted after 20 clean runs. `consistentFailRuns` stays 3. All tunable per project. |
+| 13 | Quarantine switch (Q4) | A sixth tier, `quarantine`, default `propose`. |
+| 14 | Browser server (Q5) | The Playwright MCP server (allowlist in `explore.tools`); it must offer an origin lock or be fronted by a proxy, or the stage does not run. |
+| 15 | Exploratory mode (Q6) | `observe` by default; `interact` is opt-in and only against declared disposable data. |
+| 16 | Exploratory trigger (Q7) | Weekly plus manual dispatch only; never on a pull request or a ticket. |
+| 17 | Exploratory findings (Q8) | Always proposals, even under `fileBug=auto`; no setting changes this in Phase 5. |
+| 18 | Change-driven coverage (Q9) | Report only in the PR workflow, with an optional `draftTests` feed; no new tier. |
+| 19 | Authentication (Q10) | Unauthenticated pages, or an owner-supplied storage-state file; no agent-driven login. |
+| 20 | Pilot order (Q11) | Run the exploratory session by hand on Closet first, then decide whether a scheduled run is worth wiring. |
+
+## What the earlier phases hand over, and what is not true yet
+
+Checked against `main` at `4c598f2` and the installed CLI (2.1.294) before writing this, so the design does not rest on memory:
+
+- **Flake rates exist and are report-only.** `scripts/ledger/lib/views.js` `flakeRates` counts a flip (a pass and a fail of one test in
+  different phases of one run, or the runner's own "flaky" mark) over a test's last N *completed* runs. Its own comment reads "Report-only:
+  quarantine is Phase 5." Nothing reads the result to change behaviour.
+- **The ledger is not a durable store.** It is gitignored (`.qa-ledger/`), and in CI it is a cache restored by key prefix and saved with
+  `if: always()` (Phase 4, `qa-nightly.yml`). A cache can be evicted. Anything that must survive, and be reviewed, cannot live only there.
+- **The model session today has no tools.** Phase 4's launcher runs `claude -p --tools ""` and validates JSON drafts in code. Exploratory
+  testing needs a browser, so it is the first thing in v2 that gives a model tools. That is the largest risk in this phase.
+- **No hook sees an MCP tool call.** `.claude/settings.json` registers `prod-guard.sh` and `tier-guard.sh` on the `Bash` matcher and
+  `env-detector.sh` / `tier-guard.sh` on `Write|Edit|MultiEdit(|NotebookEdit)`. `prod-guard.sh` reads `tool_input.command` and nothing
+  else. A browser tool from an MCP server (a navigate call carrying a URL) therefore passes through **no production check at all** today.
+  This is the single most important fact for the exploratory design.
+- **CLI flags that exist** (in `claude --help`): `--allowedTools`, `--disallowedTools`, `--tools`, `--mcp-config`, `--strict-mcp-config`,
+  `--max-budget-usd`, `--permission-mode`. `--max-turns` is still not in `--help` (Phase 4 did not pass it; that has not changed).
+- **`/catchup-e2e` is a skill** (`.claude/skills/catchup-e2e.md`) and `/generate-regression-pack` is a command; both are interactive
+  prose for a person, and neither is something an unattended run may execute (Phase 4's "code acts, the model drafts").
+- **Pinned prose** (`/run-and-triage`, `/file-bug`, the orchestrator agent, the triage rubric) needs a human read to change. This design
+  does not propose editing any of it; every new behaviour lands in scripts or new files. If a slice finds it must, it says so in its PR.
+- **Nothing has run on real Actions, a real tracker or a live `claude`.** Phase 4 ended with that list. Phase 5 inherits it: see "Gates
+  before anything is turned on".
+
+## What this phase is for
+
+| Left open by | What closes it here |
+|---|---|
+| Phase 3: flake rates are computed and nothing acts on them | a quarantine policy that turns a persistent flake into a reviewed, reversible change |
+| Phase 4: a green nightly run says the *existing* tests pass, not that the changed code is tested | a change-driven impact report: diff -> affected modules -> missing or stale tests |
+| Everything so far runs written tests | an exploratory agent that looks for what nobody wrote a test for, and can only propose |
+| Phase 4: the gate and the production guard see Bash and file writes | the same two checks on the browser tools an exploratory session uses |
+
+Not in this phase: headless Jira, a webhook relay, replacing a team's test runner, and any claim of a coverage *percentage* (the impact
+report is a static heuristic; it names gaps, it does not measure coverage).
+
+## Three parts, built in this order
+
+The parts are independent, ordered by how much they can hurt:
+
+1. **Quarantine** (deterministic, no model). Smallest blast radius; closes the flake loop Phase 3 opened.
+2. **Change-driven coverage** (deterministic analysis, optional model drafting through the existing `draftTests` tier).
+3. **Exploratory testing** (a model with tools). Built last, off by default, and the only part that needs a live smoke before it is turned on.
+
+## Part 1: quarantine
+
+### What "quarantined" means
+
+A quarantined test **still runs**, and its result is still recorded, but its failure does not fail the run, does not become a `file-bug`
+step, and does not trigger a heal. Skipping it would be simpler and wrong: a skipped test produces no evidence, so it could never earn its
+way back. Running it and discounting it keeps the evidence flowing, and makes "auto-unquarantine after N clean runs" computable.
+
+### Where the list lives
+
+A committed file, `qa-quarantine.json`, at the project root (next to `qa-config.json`; the path is `triage.quarantine.file`). Not the ledger.
+
+- It is the one place a person can read, review and revert the policy, and it is what a reviewer sees in a pull request.
+- The ledger is a gitignored cache in CI, so using it as the source of truth would let an evicted cache silently un-quarantine
+  everything, or a stale one quarantine tests that were fixed.
+- Each entry: `{ "spec", "name", "since", "reason", "evidence": { "runs", "flips", "rate", "window" }, "by": "policy" | "<person>" }`.
+
+The ledger still records the *events* (a proposed, applied or lifted quarantine, with the numbers that justified it) so the audit trail and
+the "reverted by a person" signal (decision 8) can be computed.
+
+### The policy (pure, deterministic, unit-testable)
+
+**The policy runs only when `triage.quarantine` is present in `qa-config.json`.** With no such block it does not run at all (decision 5: a
+project that does not opt in sees no change); the `propose` default of the new action only decides what happens to a proposal once the policy
+is on. A new `scripts/quarantine/policy.js`, reading `flakeRates` and the quarantine file, returns **proposed changes**, never applies them:
+
+| Rule | Default | Why |
+|---|---|---|
+| Quarantine a test when its flip rate is at least `minRate` over at least `minRuns` completed runs | `minRate` 0.3, `minRuns` 20 (decision 12) | A flake that flips about one run in three is costing real triage; fewer than twenty runs is noise. |
+| Never quarantine a test that is *consistently* failing | a test with no pass in any phase for its last `consistentFailRuns` (3) runs is a regression, not a flake | The whole point of the classifier is to tell these apart; quarantine must not hide a real break. |
+| Cap the quarantined set | at most `maxFraction` (5%) of the suite or `maxTests` (3), whichever is smaller | A wave of "flakes" after a deploy is a regression wave. Over the cap, quarantine proposes nothing and reports why. |
+| Ignore runs that failed for environment reasons | runs whose triage said `environment` for that test are not counted as flips | An outage must not quarantine half the suite. |
+| Lift a quarantine after `cleanRuns` clean completed runs | 20 consecutive runs with no flip and no failure | Deliberately stricter than decision 8's 10 (decision 12): a quarantined test has to earn its way back. |
+| Re-surface a quarantined test that fails consistently | `consistentFailRuns` (3) in a row with no pass anywhere | A quarantined test that is now simply broken must stop being discounted. |
+
+Every proposed change carries its evidence (the runs counted and the flips found), so a reviewer can disagree with it.
+
+**What the policy can and cannot read today** (checked in `scripts/ledger/lib/views.js` and `ledger.js`): `flakeRates` returns only counts per
+test, and a `test.result` event carries no triage class. So slice 1 adds (a) a new view over the raw events that returns, per test, each
+run's phases and outcomes, and (b) one new event, `test.verdict { spec, name, class }`, written by `orchestrate.js` beside the `test.result` records it already writes, which is
+what the "environment" exclusion and the "last three runs" rule read. The flake definition stays the existing, intra-run one (a pass and a fail
+of one test in different phases of one run, or the runner's own mark). A test that fails in both phases of a run and passes in the next is
+**not** counted as a flip: that is indistinguishable from a fix, and the consistent-failure rule handles it. Lifting a quarantine counts clean
+runs from the ledger; if the cache was evicted the count restarts, which errs toward keeping a test quarantined longer.
+
+### How a change is applied: a new tier, `quarantine`
+
+`autonomy.actions` gains a sixth action, `quarantine`, with the same `off | propose | auto` meaning as the others:
+
+- `off` -- the policy is not run.
+- `propose` (the default when `autonomy` is absent, as for every action) -- the proposal is written to `.qa-ledger/proposals/` and
+  shown in the run report; a person approves it with `approve.js`, which applies it and opens the pull request (next section).
+- `auto` -- the change goes out as a pull request on a `qa/quarantine-*` branch through the **same single push path** as heals
+  (`publish-heal.js`, generalised). Never a push to a default branch, never merged by the harness.
+
+**What actually builds the branch** (the review of this doc found the first draft left a gap): `approve.js` today only replays a stored
+input through a tracker adapter, and `publish-heal.js` refuses unless the tier is `auto` and the ledger holds a `heal.end` "kept" record for
+that exact commit. Neither can publish a quarantine as it stands. So slice 3 adds `scripts/quarantine/apply.js`, which in a clean checkout
+creates `qa/quarantine-<runId>` from the default branch, writes the file, commits, and records `quarantine.end { branch, commit, outcome: "kept" }`.
+`publish-heal.js` is generalised to accept either a `heal.end` or a `quarantine.end` record, and to check the tier of the action the record
+belongs to. For `propose`, a person's `approve.js --confirm <hash>` is the authority to publish: it runs `apply.js`, then the publish step
+with `--approved <proposal id>`. That flag is safe only if it cannot be self-issued, so: the id must match an **`approval`** audit record
+(written by `proposals.js` when a person confirms), not a `proposal` record; the flag is **refused when `QA_AUTONOMOUS=1`**; and the gate
+treats a shell call carrying it as denied. Also, `approve.js` and `approve()` are tracker-only today (`connect`, `defaultRecheck`, `runOnce`), so
+slice 3 adds a separate proposal kind in `proposals.js` with its own re-check ("the list file on the default branch still matches what the
+proposal was computed against") and its own execution branch. A heal can still never be published under the `quarantine` tier, nor the reverse.
+
+The gate's allowlist for `git push` / `gh pr create` already means "only from `publish-heal.js`'s own process". That script's ref check
+already accepts any plain name under `refs/heads/qa/` (checked in the code), so the ref rule does not change. What is heal-specific today
+is its tier (`healTests`), the one ledger record it reads (`heal.end`, matched on branch, commit **and root**), its usage text (`--branch
+qa/heal-...`), the pull request title and body ("QA self-heal"), the audit key (`publish-heal/<branch>`) and the `BAD_BRANCH` message. Branch
+names embed the run id and are capped at 100 characters. Slice 2 generalises these to "the action this branch belongs to" (heal or
+quarantine; `quarantine.end` carries `root` too), and a test proves a raw `git push`, a ref outside
+`qa/`, and a quarantine branch published under the `healTests` tier are all still refused.
+
+### Who may change the file, and where a run reads it from
+
+- **A model-driven write to it is denied.** The gate's protected set today is `qa-config.json`, `.qa-halt` and `.qa-ledger` (`PROTECTED` in
+  `hooks/lib/tier-guard.js`); `qa-quarantine.json` joins it, so file tools and shell mutators are denied on it. The intended writer is
+  `scripts/quarantine/apply.js`, run by the launcher or `approve.js` on a `qa/quarantine-*` branch. The first draft said only `apply.js`
+  could write it, which is stronger than the gate gives (the checked list of known scripts, `SCRIPTS`, has no entry for it, and the
+  harness-file set `HARNESS` covers only `scripts/autonomy`, `tier-guard.sh` and `tier-guard.js`). So slice 2 also adds `apply.js` to
+  `classifyScript` as **denied for a model's shell call**, and extends `HARNESS` to `scripts/quarantine/`, `scripts/explore/`,
+  `hooks/lib/url-guard.js` and the new explore hooks, so file tools cannot rewrite the machinery that enforces these rules.
+- **A pull request run reads the list from the base branch, not its own working tree** (`git show origin/<base>:qa-quarantine.json`; setting
+  `triage.quarantine.readFrom`, default `base` for the `pr` kind and `worktree` otherwise). Without this a change could quarantine its own
+  failing tests in the same pull request that breaks them.
+- Spec paths in the file and in results are normalised to repository-relative before they are compared (today `orchestrate.js` keeps a
+  spec path as the runner gave it, which differs between machines).
+
+### How the run honours the list
+
+`scripts/results/run.js` (not the pinned prose) reads `qa-quarantine.json` (from where the previous section says) after normalising the results and marks matching tests
+`quarantined: true` in `result.json`. `classify.js` / `plan.js` / `report.js` then:
+
+- exclude a quarantined test's failures from the exit code, from `file-bug` steps and from heal candidates;
+- list them in the report under their own heading ("Quarantined: failed N, passed M, clean runs so far K of 20");
+- never hide them from the ledger.
+
+A quarantined test that **passes** adds to its clean-run count; the policy lifts it when the count reaches `cleanRuns`.
+
+## Part 2: change-driven coverage
+
+### What it produces
+
+A new `scripts/coverage/impact.js`: given a base and head (`--base origin/main --head HEAD`, or the pull request's own refs), it writes
+`coverage-impact.json`:
+
+1. **Changed source files** from `git diff --name-only`, filtered to `codeRepository.sourceDirs` and not tests.
+2. **Modules**: each changed file mapped to a module by its directory under `sourceDirs` (the same notion `/generate-regression-pack` uses).
+3. **Covering tests**: for each module, the test files that reference it, found statically (an import or require of a path inside the
+   module for JS/TS; a path or name match otherwise). No code is executed.
+4. **Findings**, each with its evidence:
+   - `uncovered` -- a changed module with no referencing test;
+   - `stale` -- a referencing test whose file did not change while the module's exported names or route strings did;
+   - `new-untested` -- a new module with no test.
+
+### What it does *not* claim
+
+It is a **static heuristic**, not coverage measurement. It cannot see a test that reaches code through a dynamic import, a framework
+convention or an HTTP call, so it will miss real coverage and sometimes report a gap that is not one. Every finding says "no static
+reference found", never "not tested". Language support starts with JavaScript/TypeScript imports; other stacks get path/name matching
+only and the report says so.
+
+### How it is used
+
+- In `qa-on-pr.yml`, the analysis runs in the existing **read-only** PR workflow and its summary goes to the step summary (and to a PR
+  comment only if `postResults` allows it). It writes nothing to the tracker and opens no pull request.
+- Optionally, findings feed the **existing** `draftTests` tier: a model session (still tool-less) drafts test-case text for an
+  `uncovered` finding, and `postTests` governs where it goes. No new tier is needed.
+- The interactive `/catchup-e2e` skill is unchanged. The autonomous path never runs it.
+
+## Part 3: exploratory testing
+
+### What it is
+
+A bounded, unattended session in which a model drives a browser against `environments.testEnvironmentBaseUrl`, looking for broken
+behaviour, console errors, failed network calls, dead links and visible error states. It returns **findings**, not tests and not tickets.
+
+### The constraint that shapes everything
+
+It is the first v2 feature that gives a model tools, and no existing hook covers the tool it would use. So the design adds the control
+*before* the capability, and the capability is built last.
+
+### The guard: the browser first, a hook second
+
+Two reviews of this section's first draft found the same weakness: a hook in `.claude/settings.json` is not a safe place to put the whole
+defence. Phase 4 recorded that a headless `claude -p` in an untrusted workspace may not load project hooks, and that is why its model
+session has no tools at all. And a hook sees a tool's *arguments*: a click carries an element reference, not a URL, so a hook cannot know
+what a click will request. The design therefore has three layers, and does not rely on any one:
+
+1. **The browser itself is origin-locked (primary).** The launcher generates the MCP configuration for one browser server and starts it with
+   an origin allowlist for the test environment's origin (scheme, host, port) and nothing else, so an off-origin or production request is
+   refused by the browser whatever the model clicks. Which server and which option is a **slice-5 verification step** (the Playwright MCP
+   server has origin allow and block options; that is recalled, not checked here). If the chosen server has no such option, the launcher puts
+   a small filtering proxy in front of it; if neither can be arranged, the exploratory stage does not run (fail closed).
+2. **A hook, passed explicitly (second line).** The hook is supplied with `--settings <file the launcher generates>` instead of depending on
+   the project's settings loading, and it matches the MCP tool names (`mcp__.*`). It is active only when `QA_AUTONOMOUS=1` and `QA_EXPLORE=1`.
+   **Proof that it ran:** each decision (allow or deny) appends a line to a per-run guard log. Phase 4's `parseSession` reads only the final JSON
+   document, which carries `num_turns` and no tool-call count (and one turn can hold several parallel calls), so the exploratory session runs
+   with `--output-format stream-json` and its own parser counts the `tool_use` blocks. If that count and the guard-log lines differ, the
+   launcher discards the findings and exits as a harness error. A hook that never loaded is therefore a failed run, not a silent bypass. That
+   `--settings` hooks load in an untrusted workspace is **still unverified** (gate 4 below); this proof is what stops an unverified
+   assumption from becoming a silent hole.
+3. **A PostToolUse tripwire.** After each call, a PostToolUse hook reads the page URL the tool returns; if the origin is wrong it writes a
+   tripwire file, and the PreToolUse hook then denies every later call (a hook cannot end a session, so "deny everything after" is the
+   mechanism). This narrows the redirect and script-built-hostname gap; it cannot undo a request already sent, which is why layer 1 is
+   primary.
+
+What the PreToolUse hook checks, with the same `decide()` in `hooks/lib/url-guard.js` that `prod-guard.sh` uses:
+
+- **Navigation URLs:** `decide(url, cfg)` must say `allow` and the origin must equal `testEnvironmentBaseUrl`'s exactly. A configured
+  `prodUrlPatterns` match blocks in both modes. An allowlisted URL is not enough; it must also be the test environment's own origin.
+- **The tool allowlist, fail closed** (`explore.tools`; an MCP tool not on it is denied, and so is an unreadable payload). Default
+  `explore.mode: "observe"`: navigate (a GET by nature), snapshot, screenshot, console messages, network requests, back/forward, wait. **No
+  click**, no typing, no form fill, no script evaluation, no file upload. The first draft allowed clicks in `observe`; a click on a submit or
+  delete control changes data, and a hook cannot tell it from a link click (the tool gives a free-text description, not a verified role), so
+  `observe` reaches pages by navigating to URLs it reads from snapshots.
+- `explore.mode: "interact"` adds click and typing into non-password fields, and **requires** `explore.disposableData: true` in the config
+  (an explicit statement that the test environment holds data nobody minds losing); the validator refuses `interact` without it.
+- **The step budget:** `explore.maxSteps` (default 40). Hooks are separate processes, so the count is a line appended to a per-run file for
+  each allowed call (a small append is atomic) and the hook denies once the line count reaches the limit; parallel calls could overshoot by at
+  most the number of calls made at once.
+- **The kill switch:** the same `QA_KILL` / `.qa-halt` check as the tier gate, on every call.
+
+### The session
+
+A second kind of headless session, beside Phase 4's tool-less one, started by the launcher with:
+
+- `--strict-mcp-config --mcp-config <generated file>` so only the one browser server is loaded;
+- `--tools ""` plus `--allowedTools` naming only that server's allowed browser tools (the flags exist in the installed CLI; their exact
+  interaction is a **slice-6 verification step**, not an assumption);
+- `--max-budget-usd` from the configured `budget.maxCostUsd` (the launcher's existing session cap, with its own default when unset), and the
+  launcher's wall clock;
+- no Bash, no file tools, no network tools of its own. The only thing the session can *do* is look at the test site.
+
+It returns a JSON array of findings on stdout. **Code**, not the model, validates it, writes it, and does everything after.
+
+**This needs its own argument builder.** Phase 4's `headless.js` `assertSafeArgs` deliberately refuses `--allowedTools`, `--mcp-config` and
+`--settings`, and demands exactly one `--tools ""`; its tests and bats checks encode that. The exploratory session gets a separate
+`buildExploreArgs` and a separate `assertSafeExploreArgs` (it permits exactly the generated MCP file, the generated settings file and the
+allowlist, and still refuses `--bare`, permission-skipping flags and any extra tool), and a test proves the draft session still refuses all three
+flags. Phase 4's assertion is not loosened.
+
+### Findings and how they become proposals
+
+A finding is `{ kind, title, url, steps[], observed, expected?, evidence: { consoleErrors[], failedRequests[] } }`, where `kind` is a
+closed list (`console-error`, `failed-request`, `dead-link`, `error-state`, `broken-render`). The first draft routed findings "through the
+same machinery as a failing test"; the review showed that does not fit: `classify.js` works on runs, re-runs and a result `format`, and a
+finding has none of them, while adding an `exploratory` entry to `triage`'s `FORMATS` list would make it something a config could put in
+`trustedFormats`. So findings are **not** passed through `classify.js`. Instead:
+
+- A small `scripts/explore/verdicts.js` builds each verdict **directly, in code**, with `class` fixed and a confidence no higher than 0.6, and
+  `exploratory` is not added to `FORMATS`.
+- **The cap must produce something that can be approved.** The second review checked how a "propose" verdict flows today: `plan.js` turns an
+  `action: 'propose'` verdict into a `step: 'propose'` entry, which is display-only; `STEP_OP` in `proposals.js` knows only `file-bug`,
+  `file-regression` and `comment-existing`; and `propose.js` and the launcher filter on `STEP_OP`. A verdict "capped at propose" would therefore
+  be shown and never be approvable. So `verdicts.js` emits a real **`file-bug` plan step** carrying `origin: "exploratory"`, and the cap is
+  enforced where steps are executed: the tier resolver treats any step with `origin: "exploratory"` as `propose` for `fileBug` whatever the
+  configured tier, `act.js` **refuses** such a step even when invoked directly, and `propose.js` records it, so `approve.js` is the only way it
+  reaches a tracker (the same ledger keys, so a repeat is one finding). A test proves that a `fileBug=auto` config still yields a proposal, that
+  `act.js` refuses the step, and that there are zero tracker writes.
+- **Fingerprint on URL path plus `kind`**, not on page text. `fingerprint.js` hashes an identity plus a masked error signature, which is
+  unstable for free text; a model's wording would make the same defect a new finding every night.
+- **Model text is sanitised like a draft.** Every free-text field goes through the same `unsafeDraft` check Phase 4 applies to drafts
+  (markup, harness markers, mentions, size limits). A model-supplied path is never read: any screenshot is one the launcher's own browser
+  configuration wrote into a directory the launcher created, and code attaches it by listing that directory.
+- **Code validates the structure, not just the words.** `url` and every URL in `steps[]` must be on the test environment's origin, or the finding
+  is dropped. `evidence.failedRequests[]` and `consoleErrors[]` have query strings and token-looking values masked with the same
+  `redactSecrets` the triage code uses. `unsafeDraft` does not block plain markdown links, so free-text fields additionally reject links. It
+  is also not exported from `headless.js` today; slice 6 moves it to a shared module so both session kinds use one function.
+- Page text a person would not want pasted into a tracker follows the existing `triage.attachSnapshot` rule: off by default, kept on the
+  machine, excerpted into `plan.json` only when enabled.
+- There is no new tier for exploration; its cap is a property of its *origin*, not a configuration choice.
+
+### Authentication
+
+A session that cannot type cannot log in. The first cut explores what an unauthenticated visitor can reach, or starts from a storage-state
+file the owner supplies (`explore.storageStatePath`, read-only, outside the repository, never created by the harness, and treated like a
+credential: its contents are never logged or sent to the model as text). Anything beyond that, such as an account created or a login form
+filled by the agent, is out of scope for this phase.
+
+### When it runs
+
+Not on pull requests and not on tickets: a new workflow template, `templates/ci/qa-explore.yml`, on a **weekly schedule and manual dispatch**
+only, with the same halt check, pin check, concurrency group and secret handling as `qa-nightly.yml`. The launcher gains a fourth kind,
+`explore`, with its own exit codes mapping to the existing ones.
+
+## Build plan
+
+One PR for the phase, built as **seven commits** a reviewer can read in order, each test-first with mocks only, each independently
+reviewed before commit (the standing rule). Parts are ordered by risk, and the PR description lists, per part, what was and was not
+verified.
+
+| Slice | What | Mostly new code in |
+|---|---|---|
+| 1 | `quarantine` policy (pure, runs only with a `triage.quarantine` block), `qa-quarantine.json` reader/writer, ledger events (`test.verdict`, `quarantine.*`), schema (`triage.quarantine`, the sixth action) | `scripts/quarantine/`, `scripts/autonomy/lib/tiers.js`, schema |
+| 2 | Run honours the list (`run.js` marks, classify/plan/report discount, base-branch read), `publish-heal.js` generalised to heal and quarantine records, `qa-quarantine.json` protected, gate tests that raw `git push` is still denied | `scripts/results/`, `scripts/triage/`, `scripts/autonomy/`, `hooks/lib/tier-guard.js` (`PROTECTED`, `classifyScript` for `publish-heal`, the `ACTIONS` loops) |
+| 3 | `apply.js`; quarantine through the launcher and `approve.js` (propose and auto); acceptance scenario part A | `scripts/quarantine/`, `scripts/autonomy/`, `tests/autonomy/acceptance.test.js` |
+| 4 | `impact.js` and its schema; `qa-on-pr.yml` step; optional `draftTests` feed | `scripts/coverage/`, `templates/ci/` |
+| 5 | The explore hooks (Pre and PostToolUse), generated settings, the guard log, the origin-lock choice (server option or proxy), fail-closed and origin/mode/budget/tripwire tests from synthetic hook inputs | `hooks/`, `scripts/explore/` |
+| 6 | The exploratory session in the launcher (own argument builder and assertion), findings schema, `verdicts.js` with the hard cap, `qa-explore.yml`, a fake `claude` that returns scripted findings | `scripts/autonomy/`, `scripts/explore/`, `templates/ci/` |
+| 7 | Docs (`docs/autonomy.md`, `docs/prod-safety.md`, README, `CLAUDE.md`), `/init` + `/reconfigure` learn the new fields, acceptance scenario part B | docs, skills |
+
+## Verification
+
+Mocks only, by decision 2. In particular:
+
+- **Quarantine policy:** unit tests on constructed ledgers: threshold edges, the "consistent failure is not a flake" rule, the cap, the
+  environment exclusion, lifting after N clean runs, a quarantined test that starts failing consistently re-surfacing.
+- **A quarantined failure never files a bug and never fails the run**, and a regression under the same name in a *different* spec is not
+  swallowed (the key is spec plus name).
+- **Raw `git push` is still denied** after `publish-heal.js` publishes quarantine branches; a ref outside `refs/heads/qa/` is still
+  refused, and a quarantine branch cannot be published under the `healTests` tier (or a heal under `quarantine`).
+- **The explore hooks:** synthetic PreToolUse and PostToolUse payloads for each browser tool: off-origin URL denied; a `prodUrlPatterns` match
+  denied in both modes; an unknown MCP tool denied; `click`/`type`/`evaluate` denied in `observe`; `interact` refused by the validator without
+  `disposableData`; the step after `maxSteps` denied (concurrent appends may overshoot by at most the number of simultaneous calls, and a test asserts that bound); a halt denies; an unreadable payload denies; a
+  wrong page URL in a PostToolUse payload sets the tripwire and the next call is denied; the hook fires from a foreign working directory.
+- **The machinery is protected:** a file-tool or shell write to `qa-quarantine.json`, to `scripts/quarantine/`, to `scripts/explore/` and to the explore
+  hooks is denied in an autonomous run; a shell call to `apply.js` is denied; `--approved` is refused under `QA_AUTONOMOUS=1` and when the id is
+  a `proposal` record rather than an `approval` record.
+- **The guard log:** a fake `claude` whose stream shows N `tool_use` blocks while the log holds fewer lines makes the launcher discard the findings and
+  exit as a harness error (a hook that never loaded is a failure).
+- **Argument builders:** the explore builder passes only its generated MCP and settings files and the allowlist; the Phase 4 draft builder
+  still refuses `--allowedTools`, `--mcp-config` and `--settings`.
+- **Exploratory findings cap:** with `fileBug=auto`, a finding from a fake `claude` yields a proposal and zero tracker writes.
+- **Acceptance scenario, extended:** the Phase 4 scenario gains a quarantine cycle (flaky test quarantined by PR, run discounts it, lifted
+  after twenty clean runs) and an explore stage (fake `claude` findings -> proposals), against the same mocks, in CI.
+- **Mutation checks** on the guard and the policy, as in Phases 3 and 4 (drop a check, see a test fail).
+
+### Gates before anything is turned on
+
+Not part of the build, and stated so nobody mistakes "green against mocks" for "safe":
+
+1. A live smoke of `claude -p` (including the tools-plus-MCP flags used by the exploratory session) and a real GitHub Actions run, both
+   still outstanding from Phase 4.
+2. The exploratory session run **by hand, once, on the Closet sandbox** with the guard in `enforce` mode, reading its findings before
+   any scheduled run exists.
+3. `quarantine` stays at `propose` until the Closet pilot has produced real flake history, because the policy's thresholds are guesses until
+   they meet real data.
+4. The browser-origin lock (the chosen server's option or the proxy) and the explicit `--settings` hook are each shown to refuse an
+   off-origin request in a live session before any scheduled exploratory run exists.
+
+## Limits (documented now, not fixed)
+
+- **The impact report is a static heuristic** and will be wrong in both directions. It is a prompt for a person, not a measurement.
+- **Flake rates need history.** A new project, or one whose CI cache is evicted, has too few completed runs, and the policy proposes nothing.
+- **A hook sees tool arguments, not what the page does.** The browser's own origin lock is the primary control for that reason. A page that
+  redirects, a hostname built in script, or DNS that points a test name at production can still defeat a check on names; the browser lock and
+  the tripwire narrow that and do not close it.
+- **Prompt injection through the page is the new, real risk.** A model reading a page can be told to do something by that page's text. The
+  design limits what an injected instruction can *do* (a tool-less-except-browser session, an origin lock, an allowlist, a step cap, observe
+  by default, findings validated by code), and does not claim the model cannot be influenced.
+- **`--max-turns` is still unverified**; the step counter in the hook and the cost cap are what bound the session.
+- **Quarantine can hide a real intermittent bug.** The cap, the consistent-failure rule, the report heading and the pull-request review
+  are the mitigations; the ledger keeps counting its results.
+- **Not verified against a real service, tracker, browser MCP server or live model**, by decision 2.
+
+## Open questions for review
+
+**All eleven were answered on 2026-12-11** (decisions 10-20 above): every proposal was accepted except question 3, where the owner chose the
+conservative numbers. The questions are kept as they were asked.
+
+1. **Build all three parts in one PR (proposed), or ship quarantine and impact first and hold exploratory until a live smoke exists?**
+   Proposed: one PR with the exploratory part built but off by default, because the gates above stop it being used early.
+2. **Quarantine storage:** a committed `qa-quarantine.json` changed only by pull request (proposed), or ledger-only?
+3. **Quarantine numbers:** `minRate` 0.2 over `minRuns` 10, cap 10% or 5 tests, lifted after 10 clean runs, a consistent failure
+   re-surfaces after 3 (proposed). Tunable per project. **Answered: not this proposal.** The conservative set applies: 0.3 over 20 runs,
+   cap 5% or 3 tests, lifted after 20 clean runs, re-surface after 3 (decision 12).
+4. **Quarantine as a sixth tier** with the default `propose` (proposed), rather than a flag under `triage`.
+5. **Which browser MCP server?** Proposed: the Playwright MCP server, because the suites already use Playwright; the allowlist is
+   configuration (`explore.tools`), so another server can be used. Whatever is chosen must offer an origin lock, or the launcher fronts it
+   with a proxy; with neither, the exploratory stage does not run.
+6. **Exploratory default mode:** `observe` (navigation and reading only: no click, typing, forms, script or upload) with `interact` opt-in and
+   only against declared disposable data (proposed).
+7. **Exploratory trigger:** weekly plus manual dispatch only, never on a pull request or a ticket (proposed).
+8. **Exploratory cap is a property of origin, not configuration:** even `fileBug=auto` yields a proposal for an exploratory finding, with
+   no setting to change it in this phase (proposed). Say so if you want it configurable once the Closet pilot has data.
+9. **Change-driven coverage:** report only in the PR workflow, with an optional `draftTests` feed and no new tier (proposed).
+10. **Authentication:** unauthenticated pages, or an owner-supplied storage-state file, in the first cut; no agent-driven login (proposed).
+11. **Pilot:** run the exploratory session by hand on Closet first (the `http://localhost:4173/Closet/` preview), then decide whether a
+    scheduled run is worth wiring.
