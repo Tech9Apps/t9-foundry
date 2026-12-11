@@ -5,8 +5,8 @@ intended and compare it with what shipped. When the build changes the design, a 
 (as in [phase-4-design.md](./phase-4-design.md)); the plan above it is not rewritten.
 
 Parent plan: [v2-plan.md](./v2-plan.md), "Phase 5". Phases 0-4 are on `main` (Phase 4 merged 2026-12-11 as PR #29). Written 2026-12-11.
-Every default below is a **proposal** until the owner answers the open questions at the end; code starts only after this merges and the
-owner says go.
+The owner answered the eleven open questions at the end on 2026-12-11; the answers are decisions 10-20 below. Code starts only after this
+merges and the owner says go.
 
 ## Decisions already made
 
@@ -21,6 +21,17 @@ owner says go.
 | 7 | Phase 5 is gated on Phase 4's acceptance scenario | **Met:** the scenario is merged and green against mocks (468 tests, PR #29). |
 | 8 | Loosening a tier | 10 autonomous runs in a row with zero unexpected denials, zero duplicates and zero reverted actions (Phase 4, decision 12). Phase 5 reuses that bar for "N clean runs" rather than inventing a second one. |
 | 9 | Pilot | `jgifford78/Closet`, a sandbox. Nothing in Phase 5 is turned on for a real team before it has run there. |
+| 10 | Scope (open question 1) | One PR for all three parts; exploratory testing is built but off by default. |
+| 11 | Quarantine storage (Q2) | A committed `qa-quarantine.json`, changed only by pull request. |
+| 12 | Quarantine numbers (Q3) | **The conservative set, not the first proposal:** `minRate` 0.3 over `minRuns` 20; cap 5% of the suite or 3 tests, whichever is smaller; lifted after 20 clean runs. `consistentFailRuns` stays 3. All tunable per project. |
+| 13 | Quarantine switch (Q4) | A sixth tier, `quarantine`, default `propose`. |
+| 14 | Browser server (Q5) | The Playwright MCP server (allowlist in `explore.tools`); it must offer an origin lock or be fronted by a proxy, or the stage does not run. |
+| 15 | Exploratory mode (Q6) | `observe` by default; `interact` is opt-in and only against declared disposable data. |
+| 16 | Exploratory trigger (Q7) | Weekly plus manual dispatch only; never on a pull request or a ticket. |
+| 17 | Exploratory findings (Q8) | Always proposals, even under `fileBug=auto`; no setting changes this in Phase 5. |
+| 18 | Change-driven coverage (Q9) | Report only in the PR workflow, with an optional `draftTests` feed; no new tier. |
+| 19 | Authentication (Q10) | Unauthenticated pages, or an owner-supplied storage-state file; no agent-driven login. |
+| 20 | Pilot order (Q11) | Run the exploratory session by hand on Closet first, then decide whether a scheduled run is worth wiring. |
 
 ## What the earlier phases hand over, and what is not true yet
 
@@ -94,11 +105,11 @@ is on. A new `scripts/quarantine/policy.js`, reading `flakeRates` and the quaran
 
 | Rule | Default | Why |
 |---|---|---|
-| Quarantine a test when its flip rate is at least `minRate` over at least `minRuns` completed runs | `minRate` 0.2, `minRuns` 10 | A flake that flips one run in five is costing real triage; fewer than ten runs is noise. |
+| Quarantine a test when its flip rate is at least `minRate` over at least `minRuns` completed runs | `minRate` 0.3, `minRuns` 20 (decision 12) | A flake that flips about one run in three is costing real triage; fewer than twenty runs is noise. |
 | Never quarantine a test that is *consistently* failing | a test with no pass in any phase for its last `consistentFailRuns` (3) runs is a regression, not a flake | The whole point of the classifier is to tell these apart; quarantine must not hide a real break. |
-| Cap the quarantined set | at most `maxFraction` (10%) of the suite or `maxTests` (5), whichever is smaller | A wave of "flakes" after a deploy is a regression wave. Over the cap, quarantine proposes nothing and reports why. |
+| Cap the quarantined set | at most `maxFraction` (5%) of the suite or `maxTests` (3), whichever is smaller | A wave of "flakes" after a deploy is a regression wave. Over the cap, quarantine proposes nothing and reports why. |
 | Ignore runs that failed for environment reasons | runs whose triage said `environment` for that test are not counted as flips | An outage must not quarantine half the suite. |
-| Lift a quarantine after `cleanRuns` clean completed runs | 10 consecutive runs with no flip and no failure | Same number as decision 8, on purpose. |
+| Lift a quarantine after `cleanRuns` clean completed runs | 20 consecutive runs with no flip and no failure | Deliberately stricter than decision 8's 10 (decision 12): a quarantined test has to earn its way back. |
 | Re-surface a quarantined test that fails consistently | `consistentFailRuns` (3) in a row with no pass anywhere | A quarantined test that is now simply broken must stop being discounted. |
 
 Every proposed change carries its evidence (the runs counted and the flips found), so a reviewer can disagree with it.
@@ -162,7 +173,7 @@ quarantine; `quarantine.end` carries `root` too), and a test proves a raw `git p
 `quarantined: true` in `result.json`. `classify.js` / `plan.js` / `report.js` then:
 
 - exclude a quarantined test's failures from the exit code, from `file-bug` steps and from heal candidates;
-- list them in the report under their own heading ("Quarantined: failed N, passed M, clean runs so far K of 10");
+- list them in the report under their own heading ("Quarantined: failed N, passed M, clean runs so far K of 20");
 - never hide them from the ledger.
 
 A quarantined test that **passes** adds to its clean-run count; the policy lifts it when the count reaches `cleanRuns`.
@@ -353,7 +364,7 @@ Mocks only, by decision 2. In particular:
   still refuses `--allowedTools`, `--mcp-config` and `--settings`.
 - **Exploratory findings cap:** with `fileBug=auto`, a finding from a fake `claude` yields a proposal and zero tracker writes.
 - **Acceptance scenario, extended:** the Phase 4 scenario gains a quarantine cycle (flaky test quarantined by PR, run discounts it, lifted
-  after ten clean runs) and an explore stage (fake `claude` findings -> proposals), against the same mocks, in CI.
+  after twenty clean runs) and an explore stage (fake `claude` findings -> proposals), against the same mocks, in CI.
 - **Mutation checks** on the guard and the policy, as in Phases 3 and 4 (drop a check, see a test fail).
 
 ### Gates before anything is turned on
@@ -386,13 +397,15 @@ Not part of the build, and stated so nobody mistakes "green against mocks" for "
 
 ## Open questions for review
 
-Each has a proposed answer; say "take defaults" to accept them all.
+**All eleven were answered on 2026-12-11** (decisions 10-20 above): every proposal was accepted except question 3, where the owner chose the
+conservative numbers. The questions are kept as they were asked.
 
 1. **Build all three parts in one PR (proposed), or ship quarantine and impact first and hold exploratory until a live smoke exists?**
    Proposed: one PR with the exploratory part built but off by default, because the gates above stop it being used early.
 2. **Quarantine storage:** a committed `qa-quarantine.json` changed only by pull request (proposed), or ledger-only?
 3. **Quarantine numbers:** `minRate` 0.2 over `minRuns` 10, cap 10% or 5 tests, lifted after 10 clean runs, a consistent failure
-   re-surfaces after 3 (proposed). Tunable per project.
+   re-surfaces after 3 (proposed). Tunable per project. **Answered: not this proposal.** The conservative set applies: 0.3 over 20 runs,
+   cap 5% or 3 tests, lifted after 20 clean runs, re-surface after 3 (decision 12).
 4. **Quarantine as a sixth tier** with the default `propose` (proposed), rather than a flag under `triage`.
 5. **Which browser MCP server?** Proposed: the Playwright MCP server, because the suites already use Playwright; the allowlist is
    configuration (`explore.tools`), so another server can be used. Whatever is chosen must offer an origin lock, or the launcher fronts it
