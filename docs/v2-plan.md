@@ -1,6 +1,6 @@
 # tech9foundry v2 — Toward a Fully Agentic Tester
 
-**Status:** Phases 0 to 3 are built and merged (Phase 3 as PR #13); Phase 4 (autonomy) is built on one branch and awaits review and merge, Phase 5 is not started. This plan was written against `main` @ PR #6 with 73 bats tests; the suite is 415 at the end of Phase 3. The status note under each phase is the record of what shipped, and the original text is kept below it.
+**Status:** Phases 0 to 3 are built and merged (Phase 3 as PR #13); Phase 4 (autonomy) is built and merged (PR #29, 2026-12-11); Phase 5 has its design doc ([phase-5-design.md](./phase-5-design.md)) and no code. This plan was written against `main` @ PR #6 with 73 bats tests; the suite is 415 at the end of Phase 3. The status note under each phase is the record of what shipped, and the original text is kept below it.
 
 ## Goal
 
@@ -109,7 +109,7 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 
 ## Phase 4 — Autonomy tiers and triggers *(medium)*
 
-> **Status — built as one pull request of six commits (design merged 2026-12-03); verified against mocks and a fake `claude` only, not yet merged.** What shipped, and where it differs from the outline below, is in [phase-4-design.md](./phase-4-design.md#what-the-build-changed); the operator's guide is [autonomy.md](./autonomy.md). *Original status note:* The plan, with the decisions taken, is in [phase-4-design.md](./phase-4-design.md); it merges before any code (see Delivery), and where it differs from the outline below the design doc wins (for example it proposes an additive `autonomy` block with no `schemaVersion`). Things earlier phases handed to it, so the design does not rediscover them:
+> **Status — built as one pull request of six commits (design merged 2026-12-03); merged 2026-12-11 as PR #29; verified against mocks and a fake `claude` only.** What shipped, and where it differs from the outline below, is in [phase-4-design.md](./phase-4-design.md#what-the-build-changed); the operator's guide is [autonomy.md](./autonomy.md). *Original status note:* The plan, with the decisions taken, is in [phase-4-design.md](./phase-4-design.md); it merges before any code (see Delivery), and where it differs from the outline below the design doc wins (for example it proposes an additive `autonomy` block with no `schemaVersion`). Things earlier phases handed to it, so the design does not rediscover them:
 >
 > - **Turn and cost caps are the launcher's to enforce.** Phase 3 only records and exposes them (`ledger budget-check`, `ledger budget-record`). `claude -p --max-turns` exists in the CLI binary (2.1.294) but is **not listed in `claude --help`**: verify it, and treat the documented `--max-budget-usd` as the hard cap.
 > - **Locks protect one machine.** Two CI runners do not share `.qa-ledger/`, so the workflow's `concurrency:` groups are what stop two jobs overlapping.
@@ -141,6 +141,8 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 - **Exit criteria:** with every tier `off`, the autonomous run can only read; `propose` produces a proposal and writes nothing remote; `auto` writes and logs; the kill switch halts a run mid-flight (mock-verified). Then the **acceptance scenario** runs green in CI.
 
 ## Phase 5 — Exploratory testing and coverage intelligence *(stretch; only after 1–4 are trusted)*
+
+> **Status — design only, no code.** The plan, the decisions taken and the open questions are in [phase-5-design.md](./phase-5-design.md); it merges before any code (see Delivery), and where it differs from the outline below the design doc wins. The gate (Phase 4's acceptance scenario) is met against mocks; the design adds three things the outline lacks: a guard for the browser tools (no hook sees an MCP call today), a committed quarantine file instead of ledger-only state, and a hard cap that keeps exploratory findings at `propose`.
 
 - Exploratory agent using a browser MCP, constrained to `testEnvironmentBaseUrl`, with the same prod guards, a step/time budget, and findings routed through the Phase 2 classifier (it can only *propose* bugs initially).
 - Change-driven coverage: diff → affected modules → missing/stale tests (builds on `/catchup-e2e` and `/generate-regression-pack`).
