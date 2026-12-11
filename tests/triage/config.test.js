@@ -90,7 +90,7 @@ describe('triage config: validation names the key', () => {
     for (const ok of ['qa/heal-', 'qa/', 'qa/fix_1.x-']) assert.doesNotThrow(() => validate({ selfHeal: { branchPrefix: ok } }, 'cfg'));
   });
   test('an unknown key is an error that lists the known ones (a typo must not silently do nothing)', () => {
-    fails({ rerun: 3 }, /unknown key "triage\.rerun" \(known: reruns, confidenceThreshold, trustedFormats, attachSnapshot, selfHeal\)/);
+    fails({ rerun: 3 }, /unknown key "triage\.rerun" \(known: reruns, confidenceThreshold, trustedFormats, attachSnapshot, selfHeal, quarantine\)/);
     fails({ selfHeal: { enable: true } }, /unknown key "triage\.selfHeal\.enable"/);
   });
   test('trusted formats: only known formats, each once, in a list', () => {

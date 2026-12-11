@@ -69,6 +69,9 @@ describe('records', () => {
       proposal: { n: 1, op: 'create-bug', key: 'fp-1-run', planHash: '0123456789abcdef', inputHash: '0123456789abcdef', expiresAt: '2026-01-09T00:00:00.000Z' },
       approval: { n: 1, decision: 'approved', key: 'fp-1-run', inputHash: '0123456789abcdef', by: 'jo' },
       warning: { message: 'the tracker search could not see everything' },
+      'test.verdict': { spec: 's', name: 'n', class: 'environment' },
+      'quarantine.proposed': { change: 'add', spec: 's', name: 'n', runs: 20, flips: 7, rate: 0.35, window: 20 },
+      'quarantine.end': { branch: 'qa/quarantine-r1', outcome: 'kept', commit: 'abc', root: '/repo' },
     };
     assert.deepEqual(Object.keys(sample).sort(), Object.keys(TYPES).sort(), 'the sample covers every type');
     for (const [type, fields] of Object.entries(sample)) l.record('r', type, fields);

@@ -53,6 +53,12 @@ const TYPES = {
   'heal.begin': { branch: 'string', baseSha: 'string', tokens: 'array?' },
   // commit and root are what publish-heal.js holds a kept branch to: the tip heal.js left it at, and the repository (its real top-level path) it was made in
   'heal.end': { branch: 'string', outcome: ['kept', 'reverted', 'interrupted'], commit: 'string?', root: 'string?' },
+  // Phase 5 (docs/phase-5-design.md, "Part 1"). test.verdict is what triage decided about ONE test in this run, so the quarantine policy can set aside runs that failed for
+  // environment reasons; it is written beside `verdict` (which is keyed by failure token, not by test). quarantine.proposed is the policy's change with the numbers that justified
+  // it; quarantine.end mirrors heal.end for a quarantine branch (slice 3 writes it, and publish-heal.js will hold a branch to it).
+  'test.verdict': { spec: 'string', name: 'string', class: 'string' },
+  'quarantine.proposed': { change: ['add', 'lift', 'resurface'], spec: 'string', name: 'string', runs: 'number', flips: 'number', rate: 'number', window: 'number' },
+  'quarantine.end': { branch: 'string', outcome: ['kept', 'reverted', 'interrupted'], commit: 'string?', root: 'string?' },
   budget: { wallClockMs: 'number?', turns: 'number?', costUsd: 'number?', exceeded: 'string?' },
   warning: { message: 'string' },
   'run.end': { exit: 'number', complete: 'boolean', counts: 'object?' },

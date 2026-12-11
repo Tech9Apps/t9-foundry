@@ -10,8 +10,9 @@
 const { findConfig } = require('../../tracker/lib/connect');
 const { usage, readJson } = require('../../lib/cli');
 
-// The five things an unattended run can do that reach beyond the working tree. The order is the design's, and the order of the result.
-const ACTIONS = ['draftTests', 'postTests', 'postResults', 'fileBug', 'healTests'];
+// The six things an unattended run can do that reach beyond the working tree. The order is the design's, and the order of the result. `quarantine` is Phase 5
+// (docs/phase-5-design.md, decision 13): changing the committed list of discounted tests, by pull request. It does nothing without a `triage.quarantine` block.
+const ACTIONS = ['draftTests', 'postTests', 'postResults', 'fileBug', 'healTests', 'quarantine'];
 // From tightest to loosest: a tier's place in this list is how loose it is.
 const TIERS = ['off', 'propose', 'auto'];
 const DEFAULT_TIER = 'propose';
@@ -42,7 +43,7 @@ function validate(block, where) {
   return b;
 }
 
-// { file, present, dryRun, actions, explicit }. `actions` has all five, the configured tier or `propose`; `explicit` says which the project actually wrote.
+// { file, present, dryRun, actions, explicit }. `actions` has all six, the configured tier or `propose`; `explicit` says which the project actually wrote.
 // A config that cannot be read is "no autonomy block" (the other loaders report it, as they always did); a malformed block is a usage error naming the key.
 function autonomyConfig({ configPath, env = process.env } = {}) {
   const file = findConfig(configPath, env);

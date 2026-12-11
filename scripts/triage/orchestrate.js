@@ -297,6 +297,8 @@ async function runLoop(opts, { env = process.env, fetch = globalThis.fetch, runR
       if (n >= MAX_RECORDED_VERDICTS) { ctx.warn(`the ledger holds only the first ${MAX_RECORDED_VERDICTS} verdicts of this run`); break; }
       n += 1;
       ctx.record('verdict', verdictRecord(v, planned.get(v.key)));
+      // what was decided about THIS test (verdict is keyed by failure token): the quarantine policy sets aside runs where it was an environment failure
+      if (v.test && typeof v.test.name === 'string') ctx.record('test.verdict', { spec: v.test.file || '', name: v.test.name, class: v.class });
     }
   }
 

@@ -20,7 +20,7 @@ const usageError = (re) => (e) => e.isUsage === true && re.test(e.message);
 
 describe('the autonomy block of qa-config.json', () => {
   test('the vocabulary is the five actions of the design and the three tiers, and the default is propose', () => {
-    assert.deepEqual(ACTIONS, ['draftTests', 'postTests', 'postResults', 'fileBug', 'healTests']);
+    assert.deepEqual(ACTIONS, ['draftTests', 'postTests', 'postResults', 'fileBug', 'healTests', 'quarantine']);
     assert.deepEqual(TIERS, ['off', 'propose', 'auto']);
     assert.equal(DEFAULT_TIER, 'propose');
   });
@@ -46,8 +46,8 @@ describe('the autonomy block of qa-config.json', () => {
   });
 
   test('every configured tier is read back, and dryRun with it', () => {
-    const c = load({ dryRun: true, actions: { draftTests: 'auto', postTests: 'propose', postResults: 'auto', fileBug: 'off', healTests: 'propose' } });
-    assert.deepEqual(c.actions, { draftTests: 'auto', postTests: 'propose', postResults: 'auto', fileBug: 'off', healTests: 'propose' });
+    const c = load({ dryRun: true, actions: { draftTests: 'auto', postTests: 'propose', postResults: 'auto', fileBug: 'off', healTests: 'propose', quarantine: 'off' } });
+    assert.deepEqual(c.actions, { draftTests: 'auto', postTests: 'propose', postResults: 'auto', fileBug: 'off', healTests: 'propose', quarantine: 'off' });
     assert.equal(c.dryRun, true);
   });
 

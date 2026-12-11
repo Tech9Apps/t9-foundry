@@ -207,6 +207,21 @@
             "maxAttemptsPerFingerprint": { "type": "integer", "minimum": 1, "maximum": 20, "default": 1, "description": "How many times a heal may begin for the same failure within attemptWindowDays, across runs. Needs the run ledger (the `ledger` block): without it nothing remembers earlier runs and this is not enforced. A heal that began and never finished (the run died) counts as an attempt." },
             "attemptWindowDays": { "type": "integer", "minimum": 1, "maximum": 365, "default": 7, "description": "The window maxAttemptsPerFingerprint counts over." }
           }
+        },
+        "quarantine": {
+          "type": "object",
+          "description": "Quarantine of flaky tests (scripts/quarantine/, docs/phase-5-design.md). ABSENT means the policy does not run at all; present (even as {}) turns it on with these numbers. A quarantined test still runs and is still recorded, but its failure does not fail the run, file a bug or trigger a heal. The list is a committed file changed only by pull request.",
+          "additionalProperties": false,
+          "properties": {
+            "file": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^(?!/|[A-Za-z]:)(?!(\\./)*(\\.[Qq][Aa]-[Ll][Ee][Dd][Gg][Ee][Rr]|\\.[Gg][Ii][Tt])/)(?!(.*/)?\\.\\.(/|$))[^\\\\\\u0000]*\\.json$", "default": "qa-quarantine.json", "description": "The list, relative to the repository: a .json file that stays inside it and is not under .qa-ledger or .git." },
+            "readFrom": { "enum": ["base", "worktree"], "description": "Where a run reads the list. Default: base for a pull request run (so a change cannot quarantine its own failing tests), worktree for every other kind." },
+            "minRate": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.3, "description": "A test is proposed when it flips at least this share of its last minRuns runs." },
+            "minRuns": { "type": "integer", "minimum": 2, "maximum": 200, "default": 20, "description": "Completed runs needed before a test can be proposed (fewer is noise), and how many are counted." },
+            "maxFraction": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.05, "description": "At most this share of the suite may be quarantined (or maxTests, whichever is smaller). Over it, nothing is proposed and the report says why: a wave of flakes looks like a regression." },
+            "maxTests": { "type": "integer", "minimum": 1, "maximum": 50, "default": 3, "description": "At most this many tests may be quarantined." },
+            "consistentFailRuns": { "type": "integer", "minimum": 2, "maximum": 20, "default": 3, "description": "A test that has failed everywhere (no pass in any phase) for this many runs in a row is a regression, not a flake: it is never quarantined, and a quarantined one comes back out." },
+            "cleanRuns": { "type": "integer", "minimum": 1, "maximum": 200, "default": 20, "description": "A quarantined test is proposed for lifting after this many clean runs in a row (no flip, no failure)." }
+          }
         }
       }
     },
@@ -245,7 +260,8 @@
             "postTests": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Creating the drafted test cases on the ticket (post-tests.js without --dry-run, the tracker commands create-test and link), once each: the ledger's keys see to that." },
             "postResults": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Posting the run summary to Slack (report.js --slack). Posting it to the ticket is not wired into the launcher yet." },
             "fileBug": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Filing a bug, or commenting on the one already filed (create-bug, and the file-bug, file-regression and comment-existing steps of a triage plan), once per fingerprint. The gate also treats a bare `gh issue create` as this action in an unattended run." },
-            "healTests": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Applying a self-heal fix (needs triage.selfHeal.enabled) and publishing it: auto puts the fix on a local qa/heal-* branch, pushed and opened as a pull request by one script that refuses any other branch and any default branch." }
+            "healTests": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Applying a self-heal fix (needs triage.selfHeal.enabled) and publishing it: auto puts the fix on a local qa/heal-* branch, pushed and opened as a pull request by one script that refuses any other branch and any default branch." },
+            "quarantine": { "enum": ["off", "propose", "auto"], "default": "propose", "description": "Changing the committed list of quarantined tests (qa-quarantine.json) as the quarantine policy proposes (needs the triage.quarantine block: without it the policy does not run). propose writes the change as a proposal for a person to approve; auto puts it on a qa/quarantine-* branch, pushed and opened as a pull request by the same single script as a heal. Never a push to a default branch, never merged by the harness." }
           }
         }
       }

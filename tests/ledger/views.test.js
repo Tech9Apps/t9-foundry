@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { openLedger } = require('../../scripts/ledger/lib/ledger');
-const { staleHeals, healAttempts, flakeRates, DAY_MS } = require('../../scripts/ledger/lib/views');
+const { staleHeals, healAttempts, flakeRates, testHistory, DAY_MS } = require('../../scripts/ledger/lib/views');
 const { healJournal } = require('../../scripts/ledger/lib/journal');
 const { enabledLedger } = require('../../scripts/ledger/lib/enable');
 const { main: cliMain } = require('../../scripts/ledger/cli');
@@ -415,5 +415,95 @@ describe('the CLI shows them', () => {
 
   test('--window must be a whole number from 1 to 1000', () => {
     for (const bad of ['0', '1001', 'x', '1.5']) assert.equal(cli('flake-rate', '--window', bad).code, 2, bad);
+  });
+});
+
+// Phase 5, slice 1: what the quarantine policy reads (docs/phase-5-design.md, "What the policy can and cannot read today"): every test's run-by-run history,
+// built from the raw events, with the class triage gave a failure.
+describe('testHistory', () => {
+  const verdict = (l, id, spec, name, cls) => l.record(id, 'test.verdict', { spec, name, class: cls });
+  const hist = (l, spec, name) => testHistory(l, {}).tests.find((t) => t.spec === spec && t.name === name).history;
+
+  test('one entry per completed run: whether it flipped, failed everywhere, or passed everywhere', () => {
+    const l = open();
+    run(l, 'r1', [['a.js', 'x', P, 'main']]);
+    run(l, 'r2', [['a.js', 'x', F, 'main'], ['a.js', 'x', P, 'rerun-1']]); // a flip
+    run(l, 'r3', [['a.js', 'x', F, 'main'], ['a.js', 'x', F, 'rerun-1'], ['a.js', 'x', F, 'rerun-2']]); // no pass anywhere
+    const h = hist(l, 'a.js', 'x');
+    assert.deepEqual(h.map((r) => r.runId), ['r1', 'r2', 'r3'], 'oldest first');
+    assert.deepEqual(h.map((r) => [r.allPassed, r.flipped, r.failedEverywhere, r.environment]), [[true, false, false, false], [false, true, false, false], [false, false, true, false]]);
+    assert.ok(h.every((r) => typeof r.at === 'string'));
+  });
+
+  test("the runner's own flaky mark is a flip, and is neither all-passed nor failed-everywhere", () => {
+    const l = open();
+    clock += 60000;
+    l.record('r1', 'run.start', START);
+    l.record('r1', 'test.result', { spec: 'a.js', name: 'x', status: 'passed', phase: 'main', flaky: true });
+    l.record('r1', 'run.end', { exit: 0, complete: true });
+    assert.deepEqual(hist(l, 'a.js', 'x').map((r) => [r.allPassed, r.flipped, r.failedEverywhere]), [[false, true, false]]);
+  });
+
+  test('a run that did not complete says nothing and is left out', () => {
+    const l = open();
+    run(l, 'ok', [['a.js', 'x', P, 'main']]);
+    run(l, 'died', [['a.js', 'x', F, 'main']], { finish: false });
+    assert.deepEqual(hist(l, 'a.js', 'x').map((r) => r.runId), ['ok']);
+  });
+
+  test('a skipped result is not a result', () => {
+    const l = open();
+    run(l, 'r1', [['a.js', 'x', 'skipped', 'main'], ['a.js', 'y', P, 'main']]);
+    assert.deepEqual(testHistory(l, {}).tests.map((t) => t.name), ['y']);
+  });
+
+  test('a failure triage called an environment failure is marked, for that test in that run only', () => {
+    const l = open();
+    clock += 60000;
+    l.record('r1', 'run.start', START);
+    l.record('r1', 'test.result', { spec: 'a.js', name: 'x', status: 'failed', phase: 'main' });
+    l.record('r1', 'test.result', { spec: 'a.js', name: 'y', status: 'failed', phase: 'main' });
+    verdict(l, 'r1', 'a.js', 'x', 'environment');
+    verdict(l, 'r1', 'a.js', 'y', 'product-bug');
+    l.record('r1', 'run.end', { exit: 1, complete: true });
+    run(l, 'r2', [['a.js', 'x', F, 'main']]);
+    assert.deepEqual(hist(l, 'a.js', 'x').map((r) => r.environment), [true, false]);
+    assert.deepEqual(hist(l, 'a.js', 'y').map((r) => r.environment), [false]);
+  });
+
+  test('tests are told apart by spec and name, and listed in a fixed order', () => {
+    const l = open();
+    run(l, 'r1', [['b.js', 'x', P, 'main'], ['a.js', 'y', P, 'main'], ['a.js', 'x', P, 'main']]);
+    assert.deepEqual(testHistory(l, {}).tests.map((t) => `${t.spec}:${t.name}`), ['a.js:x', 'a.js:y', 'b.js:x']);
+  });
+
+  test('keeps only the most recent `window` entries per test', () => {
+    const l = open();
+    for (let i = 0; i < 6; i += 1) run(l, `r${i}`, [['a.js', 'x', P, 'main']]);
+    assert.deepEqual(testHistory(l, { window: 3 }).tests[0].history.map((r) => r.runId), ['r3', 'r4', 'r5']);
+  });
+
+  test('the suite size is the largest of the last ten completed runs, so one partial run does not shrink the cap', () => {
+    const l = open();
+    run(l, 'full', [['a.js', 'x', P, 'main'], ['a.js', 'y', P, 'main'], ['a.js', 'z', P, 'main']]);
+    run(l, 'partial', [['a.js', 'x', P, 'main']]);
+    const v = testHistory(l, {});
+    assert.equal(v.suiteSize, 3);
+    assert.equal(v.runsConsidered, 2);
+  });
+
+  test('a spec normaliser makes two spellings of one spec one test, within a run and across runs (suite size included)', () => {
+    const l = open();
+    const norm = (s) => s.replace(/^\/repo\//, '');
+    run(l, 'r1', [['/repo/a.js', 'x', P, 'main'], ['a.js', 'x', F, 'rerun-1']]); // main under one spelling, the re-run under another: still one flip
+    run(l, 'r2', [['a.js', 'x', P, 'main']]);
+    const v = testHistory(l, { normalize: norm });
+    assert.deepEqual(v.tests.map((t) => [t.spec, t.name, t.history.map((r) => r.flipped)]), [['a.js', 'x', [true, false]]]);
+    assert.equal(v.suiteSize, 1);
+    assert.equal(testHistory(l, {}).tests.length, 2, 'without it they are two tests, as the old view had them');
+  });
+
+  test('no runs is an empty answer, not an error', () => {
+    assert.deepEqual(testHistory(open(), {}), { runsConsidered: 0, suiteSize: 0, tests: [] });
   });
 });

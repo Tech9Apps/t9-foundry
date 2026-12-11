@@ -419,3 +419,26 @@ conservative numbers. The questions are kept as they were asked.
 10. **Authentication:** unauthenticated pages, or an owner-supplied storage-state file, in the first cut; no agent-driven login (proposed).
 11. **Pilot:** run the exploratory session by hand on Closet first (the `http://localhost:4173/Closet/` preview), then decide whether a
     scheduled run is worth wiring.
+
+## What the build changed
+
+Added as the build goes, as in [phase-4-design.md](./phase-4-design.md); the plan above is not rewritten. Each entry says which slice changed it and why.
+
+### Slice 1 (the policy, the file, the ledger events, the schema)
+
+An independent review of the slice found two defects and three smaller gaps, all fixed with tests; the rest of this list is where the build departs from, or adds to, the plan.
+
+- **`test.verdict` is written on every run**, not only when `triage.quarantine` is set. The policy needs history that already exists on the day a project opts in, including which runs were environment failures. Runs from before this change have no `test.verdict`, so their outages read as flips; that errs toward proposing, and the cap and the minimum run count bound it.
+- **The ledger view takes a spec normaliser.** `testHistory(ledger, { normalize })` tells tests apart after normalising, so two spellings of one spec path (absolute, `./`-prefixed, or a re-run reported differently) are one test within a run. Without that, one run could be counted twice and `minRuns` met by two real runs. The policy also collapses same-run duplicates as a second line of defence (a run id used twice is still two runs: they differ in start time). `suiteSize` is the largest count in the last ten completed runs, so a ticket's few specs do not shrink the cap.
+- **The file holds repository paths only, written one plain way** (no `./`, no absolute path, no backslashes, `//` or `..`), so what the policy proposes always matches what the file holds. A test with no file location, or outside the repository, is reported as held (`no-spec`, `outside-repository`) instead of being proposed.
+- **Lifting counts only runs after the entry was listed** (not in the plan). Otherwise a test a person listed by hand would be lifted on the next pass for how it behaved before. For an automatic entry this is slightly stricter than the plan's "20 clean runs".
+- **The writer will not overwrite a file that is not already a quarantine list**, and a missing file is the only empty case. `triage.quarantine.file` could otherwise name `package.json`. The `.git` and `.qa-ledger` checks ignore case, because a Mac or Windows checkout does not tell `.git` from `.GIT`.
+- **Two record types beyond `test.verdict`:** `quarantine.proposed` (the change with the numbers that justified it) and `quarantine.end` (mirrors `heal.end`, with `branch`, `outcome`, `commit`, `root`; slice 3 writes it).
+
+Limits found in this slice and left as they are:
+
+- **A suite under 20 tests can never quarantine anything.** The cap is the smaller of 5% and 3 tests, rounded down, and 5% of 19 is 0. The report says so (`cap.allowed: 0`) rather than hiding it. A project with a small suite sets `maxFraction` higher.
+- **An environment run is set aside entirely.** The classifier can call a suite-wide regression `environment` (rule ENV-3, confidence 0.6), and those runs are then invisible to the consistent-failure rule, so a quarantined test that is broken only during such runs does not resurface. The choice errs toward changing nothing.
+- **A quarantined test that no longer runs can still be lifted** by its old clean runs; only a test with no history at all is reported as unseen.
+- **Only the last path component is checked for a symbolic link,** and the check and the open are separate steps. Acceptable for a committed repository file; tighter handling is not planned.
+- **`test.verdict` shares the per-run cap on `verdict` records.** Past it, later environment failures read as ordinary ones.
