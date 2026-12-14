@@ -144,6 +144,48 @@ describe('CI templates: structure, from the parsed YAML', { skip: rubyOk ? false
     assert.match(cmd, /run-autonomous\.sh pr "\$PR_NUMBER" .*--dry-run .*--tier healTests=off/);
   });
 
+  // Phase 5, slice 4: the pull-request workflow reads the quarantine list from the BASE branch and reports change-driven coverage.
+  test('the base branch name is checked as a plain ref name from the environment, never put into a command from an expression, and a bad one leaves the base out', () => {
+    const wf = load('qa-on-pr.yml');
+    assert.equal(wf.jobs.qa.env.BASE_REF, '${{ github.base_ref }}');
+    const step = wf.jobs.qa.steps.find((s) => /^Check the base branch name/.test(s.name));
+    assert.equal(step.if, "env.QA_PROCEED == '1'");
+    assert.ok(!/\$\{\{/.test(step.run), 'no expression in the script');
+    assert.match(step.run, /\^\[A-Za-z0-9\]\[A-Za-z0-9\._\/-\]\{0,100\}\$/);
+    assert.match(step.run, /QA_BASE=origin\/\$BASE_REF/);
+    assert.match(step.run, /!= \*\.\.\*/);
+    assert.match(step.run, /::warning::/, 'a bad name is a warning, not a failure');
+  });
+
+  test('the checkout takes the full history, so the merge base can be found', () => {
+    const first = load('qa-on-pr.yml').jobs.qa.steps.find((s) => /^actions\/checkout@/.test(s.uses || '') && !(s.with || {}).repository);
+    assert.equal(first.with['fetch-depth'], 0);
+    assert.equal(first.with['persist-credentials'], false);
+  });
+
+  test('the coverage report step is read-only and secret-free, runs for a fork too, and cannot fail the pull request', () => {
+    const steps = load('qa-on-pr.yml').jobs.qa.steps;
+    const step = steps.find((s) => /^Change-driven coverage report/.test(s.name));
+    assert.equal(step.if, "env.QA_PROCEED == '1' && env.QA_BASE != ''", 'not tied to the same-repository condition: it holds no secret');
+    assert.equal(step['continue-on-error'], true);
+    assert.deepEqual(Object.keys(step.env || {}), []);
+    assert.ok(!/\$\{\{/.test(step.run), 'no expression in the script');
+    assert.match(step.run, /node \.qa-harness\/scripts\/coverage\/impact\.js --base "\$QA_BASE" --cwd "\$GITHUB_WORKSPACE"/);
+    assert.ok(!/secrets\./.test(JSON.stringify(step)));
+    // it runs after the harness is checked out and before the model CLI is installed
+    assert.ok(steps.indexOf(step) > steps.findIndex((s) => (s.with || {}).path === '.qa-harness'));
+    assert.ok(steps.indexOf(step) < steps.findIndex((s) => /^Install the model CLI/.test(s.name)));
+    // its result is kept with the other results
+    assert.match(String(steps.find((s) => /upload-artifact/.test(s.uses || '')).with.path), /qa-results\//);
+  });
+
+  test('the same-repository run reads the quarantine list from the base branch: --quarantine-base "$QA_BASE", only when there is one', () => {
+    const cmd = stepNamed('qa-on-pr.yml', /^Run \(same-repository/).run;
+    assert.match(cmd, /if \[ -n "\$QA_BASE" \]; then base_args=\(--quarantine-base "\$QA_BASE"\); fi/);
+    assert.match(cmd, /run-autonomous\.sh pr "\$PR_NUMBER" --config "\$GITHUB_WORKSPACE\/qa-config\.json" "\$\{base_args\[@\]\}" --dry-run/);
+    assert.match(cmd, /--tier healTests=off/);
+  });
+
   test('nothing but a run: step carries an expression from event data: no github-script, no shell:, no working-directory:, no expression in a with: value except the pinned harness inputs', () => {
     const allowedWith = new Set(['repository', 'ref', 'token', 'name', 'path', 'key', 'node-version', 'persist-credentials', 'if-no-files-found', 'retention-days']);
     for (const n of NAMES) {

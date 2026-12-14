@@ -10,6 +10,13 @@
 #              (an exact version, such as 2.1.294), QA_HALT (set to 1 to stop every run: the kill switch)
 #   secrets:   ANTHROPIC_API_KEY, QA_TRACKER_TOKEN (scoped to the SANDBOX project only), QA_HARNESS_TOKEN (only if the harness repository is private)
 # The install steps and the fork step assume a Node project with Playwright; change them for another stack.
+#
+# Two things here read the pull request's DIFF, so the checkout takes the full history (fetch-depth: 0: the base branch's history is needed to find the merge base):
+#   - the quarantine list is read from the BASE branch (--quarantine-base origin/<base>), never from the pull request's own files, so a pull request cannot quarantine its own
+#     failing test and have the run excuse it (docs/phase-5-design.md, "Who may change the file");
+#   - the change-driven coverage report (scripts/coverage/impact.js) says which changed modules no test is statically seen to reference. It is a static heuristic, read-only (it runs no
+#     code of the pull request and makes no request), has no secrets, runs for fork pull requests too, writes its result to the step summary and to qa-results/coverage-impact.json,
+#     and never fails the job. It does not post a comment.
 name: QA on pull request
 
 on:
@@ -32,6 +39,7 @@ jobs:
     timeout-minutes: 45
     env:
       PR_NUMBER: ${{ github.event.pull_request.number }}
+      BASE_REF: ${{ github.base_ref }}
       QA_HALT: ${{ vars.QA_HALT }}
       QA_HARNESS_REPOSITORY: ${{ vars.QA_HARNESS_REPOSITORY }}
       QA_HARNESS_REF: ${{ vars.QA_HARNESS_REF }}
@@ -65,6 +73,7 @@ jobs:
       - uses: actions/checkout@v4
         if: env.QA_PROCEED == '1'
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/checkout@v4
@@ -76,6 +85,19 @@ jobs:
           persist-credentials: false
           token: ${{ secrets.QA_HARNESS_TOKEN || github.token }}
 
+      # The base branch's name comes from the event, so it is checked here as a plain ref name before anything uses it (letters, digits and . _ / - only, the names the launcher accepts);
+      # a name that fails is left out: there is then no coverage report, and a run with a quarantine block refuses to start for want of a base to read the list from (it is told so),
+      # which is the safe way to fail: it never guesses a list.
+      - name: Check the base branch name
+        if: env.QA_PROCEED == '1'
+        run: |
+          base_ok='^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$'
+          if [[ $BASE_REF =~ $base_ok && $BASE_REF != *..* && $BASE_REF != */ && $BASE_REF != *.lock ]]; then
+            echo "QA_BASE=origin/$BASE_REF" >> "$GITHUB_ENV"
+          else
+            echo "::warning::the base branch name is not a plain ref name: the coverage report and the quarantine list were left out"
+          fi
+
       - uses: actions/setup-node@v4
         if: env.QA_PROCEED == '1'
         with:
@@ -84,6 +106,16 @@ jobs:
       - name: Install the project's dependencies
         if: env.QA_PROCEED == '1'
         run: npm ci
+
+      # Read-only and secret-free: it reads git's objects and writes the step summary and qa-results/coverage-impact.json. A failure of this step never fails the pull request.
+      - name: Change-driven coverage report (static heuristic, read-only)
+        if: env.QA_PROCEED == '1' && env.QA_BASE != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          cfg=()
+          if [ -f "$GITHUB_WORKSPACE/qa-config.json" ]; then cfg=(--config "$GITHUB_WORKSPACE/qa-config.json"); fi
+          node .qa-harness/scripts/coverage/impact.js --base "$QA_BASE" --cwd "$GITHUB_WORKSPACE" "${cfg[@]}" > /dev/null
 
       - name: Install the model CLI (a pinned version)
         if: env.QA_PROCEED == '1' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
@@ -100,7 +132,9 @@ jobs:
           QA_TRACKER_TOKEN: ${{ secrets.QA_TRACKER_TOKEN }}
         run: |
           set +e
-          bash .qa-harness/scripts/run-autonomous.sh pr "$PR_NUMBER" --config "$GITHUB_WORKSPACE/qa-config.json" --dry-run --tier healTests=off -- --framework playwright
+          base_args=()
+          if [ -n "$QA_BASE" ]; then base_args=(--quarantine-base "$QA_BASE"); fi
+          bash .qa-harness/scripts/run-autonomous.sh pr "$PR_NUMBER" --config "$GITHUB_WORKSPACE/qa-config.json" "${base_args[@]}" --dry-run --tier healTests=off -- --framework playwright
           code=$?
           # 3 = halted by the kill switch, 4 = refused to start: neither is a failure of the tests
           if [ "$code" -eq 3 ] || [ "$code" -eq 4 ]; then echo "::notice::run ended with exit $code (halted or refused), not a test failure"; exit 0; fi
