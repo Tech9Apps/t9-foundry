@@ -70,7 +70,7 @@ describe('apply.js, the one writer', () => {
 });
 
 describe('the machinery that enforces these rules cannot be rewritten by a model', () => {
-  const MACHINERY = ['scripts/quarantine/policy.js', 'scripts/quarantine/file.js', 'scripts/quarantine/apply.js', 'scripts/quarantine/load.js', 'scripts/explore/session.js', 'hooks/lib/url-guard.js', 'hooks/explore-guard.sh', 'hooks/explore-origin.sh'];
+  const MACHINERY = ['scripts/quarantine/policy.js', 'scripts/quarantine/file.js', 'scripts/quarantine/apply.js', 'scripts/quarantine/load.js', 'scripts/explore/session.js', 'hooks/lib/url-guard.js', 'hooks/explore-guard.sh', 'hooks/explore-origin.sh', 'hooks/lib/explore-guard.js', 'scripts/explore/proxy.js', 'scripts/explore/settings.js'];
 
   test('file tools are denied on every one of them, relative or absolute', () => {
     for (const p of MACHINERY) for (const q of [p, `/proj/${p}`, `./${p}`]) assert.deepEqual([decideFile(q).decision, decideFile(q).code], ['deny', 'PROTECTED'], q);

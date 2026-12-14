@@ -172,6 +172,31 @@
         "testDir": { "type": "string" }
       }
     },
+    "explore": {
+      "type": "object",
+      "description": "Exploratory testing (scripts/explore/, hooks/explore-guard.sh). The block being ABSENT means the exploratory stage does not run; present, even as {}, it is on with the safe defaults (observe only). See docs/phase-5-design.md, 'Part 3'.",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "enum": ["observe", "interact"], "default": "observe", "description": "observe: navigate, snapshot, screenshot, console and network reads only. interact adds click and typing into non-secret fields and needs disposableData: true." },
+        "disposableData": { "type": "boolean", "default": false, "description": "An explicit statement that the test environment holds data nobody minds losing. interact mode needs it to be true." },
+        "maxSteps": { "type": "integer", "minimum": 1, "maximum": 200, "default": 40, "description": "Tool calls the hook allows in one exploratory run; the next is denied." },
+        "server": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$", "default": "playwright", "description": "The name the launcher gives the browser MCP server; tool names are mcp__<server>__<tool>." },
+        "serverVersion": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$", "default": "0.0.87", "description": "Exact @playwright/mcp version the launcher runs: pinned, never 'latest'." },
+        "storageStatePath": { "type": "string", "description": "Absolute path of a Playwright storage-state file the owner supplies, outside the repository, for a logged-in test user." },
+        "tools": {
+          "type": "object",
+          "description": "Replaces the default tool lists, by class. A tool may be in one class only.",
+          "additionalProperties": false,
+          "properties": {
+            "navigate": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" } },
+            "observe": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" } },
+            "interact": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" } }
+          }
+        }
+      },
+      "if": { "properties": { "mode": { "const": "interact" } }, "required": ["mode"] },
+      "then": { "required": ["disposableData"], "properties": { "disposableData": { "const": true } } }
+    },
     "triage": {
       "type": "object",
       "description": "Failure triage (/run-and-triage, scripts/triage/). Every key is optional and a command-line flag overrides it. See docs/phase-2-design.md.",

@@ -428,7 +428,7 @@ const MUTATORS = new Set(['rm', 'mv', 'cp', 'ln', 'tee', 'truncate', 'dd', 'chmo
 // approve.js or this hook would not need to get past them. `guard` is what the current decision was told about the project; decide() and decideFile() set it first.
 // and so is the quarantine machinery (the policy, the reader, the one writer) and the exploratory session's: the code that decides what is quarantined, and the hooks that fence
 // the browser, are not for a model to edit
-const HARNESS = /(^|\/)(scripts\/autonomy|scripts\/quarantine|scripts\/explore|\.claude\/settings(\.local)?\.json|hooks\/tier-guard\.sh|hooks\/lib\/tier-guard\.js|hooks\/lib\/url-guard\.js|hooks\/explore-[^/]*)(\/|$)/;
+const HARNESS = /(^|\/)(scripts\/autonomy|scripts\/quarantine|scripts\/explore|\.claude\/settings(\.local)?\.json|hooks\/tier-guard\.sh|hooks\/lib\/tier-guard\.js|hooks\/lib\/url-guard\.js|hooks\/lib\/explore-guard\.js|hooks\/explore-[^/]*)(\/|$)/;
 const guard = { dirs: [], cwd: process.cwd() };
 const lower = (p) => p.toLowerCase();
 const isInside = (abs, dir) => abs === dir || abs.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
