@@ -812,7 +812,8 @@
         "op": {
           "enum": [
             "create-bug",
-            "comment"
+            "comment",
+            "quarantine"
           ]
         },
         "key": {

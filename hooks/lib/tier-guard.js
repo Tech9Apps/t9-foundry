@@ -163,7 +163,7 @@ const SCRIPTS = [
 const TRACKER_VALUE_FLAGS = new Set(['--input', '--input-file', '--source', '--config', '--base-url', '--timeout-ms', '--context-file', '--ledger-dir', '--run-id']);
 const POST_TESTS_VALUE_FLAGS = new Set(['--parent', '--cases', '--keys-file', '--only', '--ledger-dir', '--run-id', '--source', '--config', '--base-url', '--timeout-ms']);
 const REPORT_VALUE_FLAGS = new Set(['--run-id', '--dir', '--config', '--ticket', '--comment-out', '--window']);
-const PUBLISH_VALUE_FLAGS = new Set(['--branch', '--base', '--remote', '--cwd', '--config', '--ledger-dir', '--run-id', '--tier']);
+const PUBLISH_VALUE_FLAGS = new Set(['--approved', '--branch', '--base', '--remote', '--cwd', '--config', '--ledger-dir', '--run-id', '--tier']);
 const HEAL_VALUE_FLAGS = new Set(['--report', '--main', '--framework', '--cwd', '--paths', '--spec', '--run-id', '--max-files', '--max-lines', '--out', '--config', '--ledger-dir']);
 
 const normalizeProject = (w) => w.replace(/^\$\{?CLAUDE_PROJECT_DIR\}?(?=\/|$)/, '.');
@@ -252,6 +252,8 @@ function classifyScript(script, args, out) {
   } else if (script.id === 'publish-heal') {
     // it pushes a branch the harness kept (a heal, or a quarantine change) and opens a pull request; --preview only checks. The gate asks for healTests, which is stricter than the
     // branch's own tier: the script then checks the tier of the action that kept the branch, so a quarantine branch needs both to be auto when a model runs it
+    // --approved <run id> is a person's authority to publish a quarantine proposal (approve.js passes it in-process). A model that could pass it would be using an approval nobody gave
+    if (args.some((a) => a === '--approved' || String(a).startsWith('--approved='))) { out.push(finding([], script.id, 'publish', { deny: 'approved-flag' })); return; }
     if (!hasFlag(args, '--preview', PUBLISH_VALUE_FLAGS)) known(['healTests'], 'publish');
   } else if (script.id === 'smoke') {
     if (args.includes('--yes')) known(['postTests', 'fileBug', 'postResults'], 'smoke'); // it creates real items and comments in the configured tracker: all three tiers must be auto
@@ -648,6 +650,9 @@ function decide({ command, env = process.env, configPath, cwd = process.cwd() } 
     } else if (f.deny === 'quarantine-apply') {
       code = 'QUARANTINE_WRITE';
       why = 'writing the quarantine list (scripts/quarantine/apply.js) is for the launcher or a person\'s approval, never for a model: a model that could add a test to the list could silence the failure it was asked to look at';
+    } else if (f.deny === 'approved-flag') {
+      code = 'APPROVAL';
+      why = '--approved on publish-heal.js stands for a person\'s approval of a proposal (scripts/autonomy/approve.js, in a terminal): a model never passes it, whatever its tiers';
     } else if (f.deny === 'approval') {
       code = 'APPROVAL';
       why = 'approving a proposal is a person\'s decision (scripts/autonomy/approve.js, run in a terminal): an autonomous run proposes and never approves, whatever its tiers';

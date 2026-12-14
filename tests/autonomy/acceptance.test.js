@@ -51,7 +51,7 @@ async function inProcess(mainFn, argv, { env, cwd, deps = {} }) {
 }
 
 // A project: a git repo with a bare origin, one kept heal branch the ledger says heal.js made, a ledger, the GitHub mock as the tracker.
-function world({ autonomy, budget } = {}) {
+function world({ autonomy, budget, quarantine } = {}) {
   const mock = createGithubMock();
   const dir = tmp();
   const remote = path.join(dir, 'remote.git');
@@ -77,7 +77,7 @@ function world({ autonomy, budget } = {}) {
     environments: { testEnvironmentBaseUrl: 'https://staging.example.com', testEnvironmentName: 'staging', approvedEnvironments: ['staging'] },
     ticketSource: { type: 'github', github: mock.settings },
     ledger: { dir: '.qa-ledger' },
-    triage: { selfHeal: { enabled: true } }, // a heal happens only when the project allows it AND healTests is auto
+    triage: { selfHeal: { enabled: true }, ...(quarantine ? { quarantine } : {}) }, // a heal happens only when the project allows it AND healTests is auto
     ...(autonomy ? { autonomy } : {}), ...(budget ? { budget } : {}),
   }));
   const ledgerDir = path.join(repo, '.qa-ledger');
@@ -135,6 +135,8 @@ function world({ autonomy, budget } = {}) {
     if (name === 'act.js') return inProcess(require('../../scripts/autonomy/act').main, argv, { env, cwd, deps: fetchDeps });
     if (name === 'propose.js') return inProcess(require('../../scripts/autonomy/propose').main, argv, { env, cwd, deps: { now: () => w.clock } });
     if (name === 'publish-heal.js') return inProcess(require('../../scripts/autonomy/publish-heal').main, argv, { env: { ...env, ...GITENV }, cwd, deps: { gh, now: () => w.clock } });
+    if (name === 'evaluate.js') return inProcess(require('../../scripts/quarantine/evaluate').main, argv, { env, cwd, deps: { now: () => w.clock } });
+    if (name === 'apply.js') return inProcess(require('../../scripts/quarantine/apply').main, argv, { env: { ...env, ...GITENV }, cwd, deps: { now: () => w.clock } });
     if (name === 'report.js') return inProcess(require('../../scripts/report').main, argv, { env, cwd, deps: { fetch: slackFetch, now: () => w.clock } });
     throw new Error(`the scenario has no stand-in for ${name}`);
   };
@@ -288,5 +290,105 @@ describe('acceptance: the autonomous run, end to end, against mocks', () => {
     const later = await w.run({ kind: 'ticket', id: 'DEMO-101' });
     assert.equal(later.code, EXIT.FAILED, 'after the cooldown it runs again');
     assert.equal(w.mock.createdItems().length, 1, 'and still files nothing new');
+  });
+});
+
+// Phase 5, part A: quarantine, through the real launcher, evaluate.js, apply.js, approve.js and publish-heal.js (real git against a local bare remote). The history is seeded in the
+// ledger (a test that flips in 8 of 20 runs); the test runner is still the scripted result, because what is held here is what the stages do with a proposal.
+describe('acceptance, Phase 5 part A: quarantine, end to end, against mocks', () => {
+  const { seedHistory, FLAKY } = require('../quarantine/world');
+  const quarantineWorld = (tier, extra = {}) => {
+    const w = world({ autonomy: { actions: { quarantine: tier } }, quarantine: {}, ...extra });
+    w.tests = [OK]; // a green nightly run: what the policy reads is the history, and a flake is a flake in a run that passed
+    seedHistory(w.ledgerDir, { flaky: FLAKY });
+    w.qBranches = () => git(w.repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/qa/quarantine*').split('\n').filter(Boolean);
+    w.proposalFile = (runId) => path.join(w.ledgerDir, 'proposals', require('../../scripts/ledger/lib/ledger').stemOf(runId), 'quarantine.json');
+    return w;
+  };
+  const stagesOf = (r) => r.data.stages.map((s) => s.stage);
+
+  test('at propose: one proposal and nothing remote; a person approves it and a pull request opens; once merged, the next run proposes nothing', async () => {
+    const w = quarantineWorld('propose');
+    const r = await w.run();
+    assert.equal(r.code, EXIT.PASS, JSON.stringify(r.data));
+    assert.ok(stagesOf(r).includes('quarantine-evaluate') && !stagesOf(r).includes('quarantine-apply'));
+    assert.ok(fs.existsSync(w.proposalFile(r.data.runId)), JSON.stringify(r.data));
+    const proposal = JSON.parse(fs.readFileSync(w.proposalFile(r.data.runId), 'utf8'));
+    assert.deepEqual(proposal.input.changes.map((c) => [c.change, c.spec, c.name]), [['add', 'e2e/a.spec.ts', 'logs in']]);
+    assert.equal(w.writes().length, 0, 'zero write calls to the tracker');
+    assert.deepEqual(w.remoteRefs(), ['refs/heads/main'], 'no push');
+    assert.equal(w.ghCalls.length, 0);
+    assert.deepEqual(w.qBranches(), [], 'no branch, not even a local one');
+
+    // a person, in a terminal
+    const approve = require('../../scripts/autonomy/approve');
+    const a = await inProcess(approve.main, [r.data.runId, 'quarantine', '--config', w.config, '--cwd', w.repo, '--confirm', proposal.inputHash.slice(0, 12)], { env: { CLAUDE_PROJECT_DIR: w.repo, USER: 'dana' }, cwd: w.repo, deps: { stdin: { isTTY: true }, gh: (args) => w.ghCalls.push(args) && (args[1] === 'list' ? '[]' : 'https://github.example/o/r/pull/12\n'), now: () => w.clock } });
+    assert.equal(a.code, 0, a.stdout + a.stderr);
+    const branch = `qa/quarantine-${r.data.runId}`;
+    assert.deepEqual(w.remoteRefs(), ['refs/heads/main', `refs/heads/${branch}`]);
+    assert.equal(git(w.repo, 'branch', '--show-current'), 'main');
+    assert.deepEqual(JSON.parse(git(w.repo, 'show', `${branch}:qa-quarantine.json`)).tests.map((t) => t.name), ['logs in']);
+    assert.equal(w.audit('approval').length, 1);
+
+    // the person merges the pull request; the next night the policy has nothing to add
+    git(w.repo, 'merge', '-q', '--ff-only', branch);
+    git(w.repo, 'push', '-q', 'origin', 'main');
+    w.clock += 24 * 60 * 60 * 1000;
+    const next = await w.run();
+    assert.equal(next.code, EXIT.PASS, JSON.stringify(next.data));
+    assert.equal(fs.existsSync(w.proposalFile(next.data.runId)), false, 'no second proposal');
+    assert.deepEqual(w.qBranches(), [branch], 'no second branch');
+  });
+
+  test('at auto: the branch is built and the pull request opened with no approval, the checkout is put back, and the gate records the allowance', async () => {
+    const w = quarantineWorld('auto');
+    const r = await w.run();
+    assert.equal(r.code, EXIT.PASS, JSON.stringify(r.data));
+    assert.deepEqual(stagesOf(r).filter((s) => s.startsWith('quarantine') || s === 'publish-quarantine'), ['quarantine-evaluate', 'quarantine-apply', 'publish-quarantine']);
+    const branch = `qa/quarantine-${r.data.runId}`;
+    assert.deepEqual(w.remoteRefs(), ['refs/heads/main', `refs/heads/${branch}`]);
+    assert.equal(w.prs.length, 1);
+    assert.equal(w.writes().length, 0, 'nothing written to the tracker');
+    assert.equal(git(w.repo, 'branch', '--show-current'), 'main');
+    assert.equal(git(w.repo, 'status', '--porcelain', '--untracked-files=no'), '');
+    assert.equal(fs.existsSync(path.join(w.repo, 'qa-quarantine.json')), false, 'the list is not on main: a person merges it');
+    const allow = w.audit('gate.allow').find((e) => e.action === 'quarantine');
+    assert.deepEqual([allow.tier, allow.program, allow.op], ['auto', 'publish-heal.js', 'push+pr']);
+    assert.equal(w.audit('approval').length, 0, 'no approval: auto needs none');
+    assert.equal(w.audit('proposal').length, 0);
+  });
+
+  test('a --dry-run over an auto config is a proposal, not a branch', async () => {
+    const w = quarantineWorld('auto');
+    const r = await w.run({ dryRun: true });
+    assert.equal(r.code, EXIT.PASS, JSON.stringify(r.data));
+    assert.ok(fs.existsSync(w.proposalFile(r.data.runId)));
+    assert.deepEqual(w.remoteRefs(), ['refs/heads/main']);
+    assert.deepEqual(w.qBranches(), []);
+  });
+
+  test('at off, or without a triage.quarantine block, the policy is not run at all', async () => {
+    const off = quarantineWorld('off');
+    const a = await off.run();
+    assert.ok(!stagesOf(a).includes('quarantine-evaluate'));
+    assert.equal(fs.existsSync(off.proposalFile(a.data.runId)), false);
+    const none = world({ autonomy: { actions: { quarantine: 'auto' } } });
+    none.tests = [OK];
+    seedHistory(none.ledgerDir, { flaky: FLAKY });
+    const b = await none.run();
+    assert.ok(!stagesOf(b).includes('quarantine-evaluate'));
+    assert.deepEqual(none.remoteRefs(), ['refs/heads/main']);
+  });
+
+  test('a model cannot approve its own proposal: approving is refused in an autonomous run and without a terminal', async () => {
+    const w = quarantineWorld('propose');
+    const r = await w.run();
+    const approve = require('../../scripts/autonomy/approve');
+    const hash = JSON.parse(fs.readFileSync(w.proposalFile(r.data.runId), 'utf8')).inputHash.slice(0, 12);
+    const argv = [r.data.runId, 'quarantine', '--config', w.config, '--cwd', w.repo, '--confirm', hash];
+    assert.equal((await inProcess(approve.main, argv, { env: { CLAUDE_PROJECT_DIR: w.repo, QA_AUTONOMOUS: '1' }, cwd: w.repo, deps: { stdin: { isTTY: true }, gh: w.gh } })).code, 2);
+    assert.equal((await inProcess(approve.main, argv, { env: { CLAUDE_PROJECT_DIR: w.repo }, cwd: w.repo, deps: { stdin: { isTTY: false }, gh: w.gh } })).code, 2);
+    assert.deepEqual(w.remoteRefs(), ['refs/heads/main']);
+    assert.equal(w.audit('approval').length, 0);
   });
 });

@@ -7,7 +7,7 @@
 // name or a flag; a branch both kinds claim is refused, and each kind is checked against its own tier only.
 //
 //   node scripts/autonomy/publish-heal.js --branch qa/heal-... | qa/quarantine-... [--base B] [--remote R] [--cwd D] [--config P] [--ledger-dir D] [--run-id ID]
-//                                         [--tier action=tier ...] [--dry-run] [--preview]
+//                                         [--tier action=tier ...] [--dry-run] [--preview] [--approved RUN]
 //
 // It pushes ONE branch that heal.js (heal.end) or apply.js (quarantine.end) made and kept (the ledger holds that record with outcome `kept` for it) and opens a pull request for it. It refuses: a ref that is not
 // refs/heads/qa/<plain name> (so never a default branch), a name that is shell-unsafe, an option, a path trick or a pattern, a ref that is a symlink, a tag, or not a local
@@ -27,6 +27,8 @@ const { isValidRunId } = require('../lib/ids');
 const { enabledLedger } = require('../ledger/lib/enable');
 const { parseTierFlags } = require('./lib/tiers');
 const { writeGuard } = require('./lib/may-write');
+const { quarantineBranch } = require('../quarantine/branch');
+const { keyOf: proposalKey, N: PROPOSAL_N } = require('./lib/quarantine-proposals');
 
 const PART = '[A-Za-z0-9_][A-Za-z0-9._-]*';
 const BRANCH = new RegExp(`^qa(/${PART})+$`);
@@ -42,6 +44,7 @@ const KINDS = {
 
 const FLAGS = {
   '--branch': { key: 'branch' },
+  '--approved': { key: 'approved' },
   '--base': { key: 'base' },
   '--remote': { key: 'remote' },
   '--cwd': { key: 'cwd' },
@@ -91,7 +94,15 @@ const riskyConfig = (git) => {
   return text.split('\n').map((l) => l.split(/\s/)[0]).filter((k) => PUSH_CONFIG.test(k));
 };
 
-async function publish({ branch, base, remote = 'origin', cwd = process.cwd(), ledger, runId = 'publish', guard, git = gitRunner(cwd), gh = ghRunner(cwd), preview = false, warn = () => {} }) {
+// A person's approval of a quarantine proposal, as the audit log has it: the latest decision about the proposal of `proposalRun` is "approved", and it was about the input the harness
+// recorded (a `proposal` record with the same hash). The proposal file is not looked at: it is not what is believed.
+function approvedBy(ledger, proposalRun) {
+  const events = ledger.readAudit().events.filter((e) => e.runId === proposalRun && e.n === PROPOSAL_N && e.key === proposalKey(proposalRun));
+  const latest = events.filter((e) => e.type === 'approval').pop();
+  return Boolean(latest && latest.decision === 'approved' && events.some((e) => e.type === 'proposal' && e.op === 'quarantine' && e.inputHash === latest.inputHash));
+}
+
+async function publish({ branch, base, remote = 'origin', cwd = process.cwd(), ledger, runId = 'publish', guard, approved, git = gitRunner(cwd), gh = ghRunner(cwd), preview = false, warn = () => {} }) {
   if (!goodRef(branch, BRANCH)) throw codedError('BAD_BRANCH', `${JSON.stringify(String(branch).slice(0, 60))} is not a branch name this can publish: it must be qa/ followed by plain names (letters, digits, ".", "_", "-"), at most 100 characters`);
   if (!goodRef(remote, REMOTE)) throw codedError('BAD_REMOTE', `${JSON.stringify(String(remote).slice(0, 60))} is not a plain remote name`);
   if (base !== undefined && !goodRef(base, BASE)) throw codedError('BAD_BASE', `${JSON.stringify(String(base).slice(0, 60))} is not a plain branch name`);
@@ -106,6 +117,16 @@ async function publish({ branch, base, remote = 'origin', cwd = process.cwd(), l
   if (!kinds.length) throw codedError('NOT_A_HEAL', `${branch} (at ${tip.slice(0, 12)}) is not what a heal or a quarantine change kept in this repository: the ledger has to say one of them kept this very commit, and nothing may have been added to the branch since`);
   if (kinds.length > 1) throw codedError('AMBIGUOUS_BRANCH', `${branch} is recorded as kept by both a heal and a quarantine change, so which tier governs it is not known: nothing was pushed`);
   const kind = KINDS[kinds[0]];
+  // --approved <run id>: a person approved the quarantine proposal of that run (approve.js, in a terminal), which is the authority a `propose` tier waits for. It covers ONE branch, the one
+  // that run's proposal builds, and a quarantine change only: never a heal, never another branch, never a tier of `off`.
+  if (approved !== undefined) {
+    if (kinds[0] !== 'quarantine') throw codedError('NOT_APPROVABLE', `${branch} is not a quarantine change: an approval covers a quarantine proposal and nothing else`);
+    if (branch !== quarantineBranch(approved)) throw codedError('NOT_APPROVABLE', `the approval of run ${JSON.stringify(String(approved).slice(0, 60))} covers ${quarantineBranch(approved)}, not ${branch}`);
+    // two run ids that share their first 40 characters name the same branch (sanitize cuts there): the record that kept this commit has to be the approved run's own
+    const builtBy = ledger.readRun(approved).events.some((e) => e.type === 'quarantine.end' && e.outcome === 'kept' && e.branch === branch && e.commit === tip && e.root === top);
+    if (!builtBy) throw codedError('NOT_APPROVABLE', `the approved run ${JSON.stringify(String(approved).slice(0, 60))} did not build ${branch} at ${tip.slice(0, 12)}: another run's branch is not covered by its approval`);
+    if (!approvedBy(ledger, approved)) throw codedError('NOT_APPROVED', `the audit log holds no approval of the quarantine proposal of run ${JSON.stringify(String(approved).slice(0, 60))}`);
+  }
   const risky = riskyConfig(git);
   if (risky.length) throw codedError('RISKY_GIT_CONFIG', `this repository's git config sets ${risky.slice(0, 4).join(', ')}, which can redirect or add to a push: remove it (git config --unset) and run this again`);
   let fetchUrl; let pushUrl;
@@ -126,14 +147,14 @@ async function publish({ branch, base, remote = 'origin', cwd = process.cwd(), l
   const facts = { branch, base: baseBranch, remote, commits };
   if (preview) return { status: 'preview', ...facts, subjects };
 
-  const verdict = guard.check([kind.action]);
+  const verdict = guard.check([kind.action], { approved: approved !== undefined });
   if (!verdict.ok) {
     if (verdict.code === 'HALTED') { try { ledger.audit(runId, 'halt', { source: verdict.source, action: kind.action, program: 'publish-heal.js' }); } catch (e) { warn(`ledger: ${e.message}`); } }
     throw codedError(verdict.code, verdict.reason);
   }
   const key = `${kind.step}/${branch}`;
   try {
-    ledger.audit(runId, 'gate.allow', { action: kind.action, tier: 'auto', program: 'publish-heal.js', op: 'push+pr', commandHash: crypto.createHash('sha256').update(`${remote}\n${branch}\n${baseBranch}`).digest('hex').slice(0, 16) });
+    ledger.audit(runId, 'gate.allow', { action: kind.action, tier: verdict.tier, program: 'publish-heal.js', op: approved !== undefined ? 'push+pr:approved' : 'push+pr', commandHash: crypto.createHash('sha256').update(`${remote}\n${branch}\n${baseBranch}`).digest('hex').slice(0, 16) });
     ledger.audit(runId, 'action.claimed', { key, step: kind.step, target: branch });
   } catch (e) {
     throw codedError('AUDIT', `the allow record could not be written, so nothing was pushed: ${e.message}`);
@@ -161,11 +182,11 @@ async function publish({ branch, base, remote = 'origin', cwd = process.cwd(), l
   return { status: 'published', ...facts, pushed: true, url, ...(deduplicated ? { deduplicated: true } : {}) };
 }
 
-async function main({ argv = process.argv.slice(2), env = process.env, stdout = process.stdout, stderr = process.stderr, now = Date.now, gh } = {}) {
+async function main({ argv = process.argv.slice(2), env = process.env, stdout = process.stdout, stderr = process.stderr, now = Date.now, gh, stdin = process.stdin } = {}) {
   const out = jsonPrinter(stdout);
   try {
     if (!argv.length || argv[0] === '-h' || argv[0] === '--help') {
-      stderr.write('Usage: publish-heal.js --branch <qa/heal-... | qa/quarantine-...> [--base B] [--remote R] [--cwd D] [--config P] [--ledger-dir D] [--run-id ID] [--tier action=tier ...] [--dry-run] [--preview]\n');
+      stderr.write('Usage: publish-heal.js --branch <qa/heal-... | qa/quarantine-...> [--base B] [--remote R] [--cwd D] [--config P] [--ledger-dir D] [--run-id ID] [--tier action=tier ...] [--dry-run] [--preview] [--approved RUN]\n');
       return argv.length ? 0 : 2;
     }
     const opts = parseFlags(argv, FLAGS);
@@ -174,9 +195,14 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
     const cwd = opts.cwd || process.cwd();
     const led = enabledLedger({ configPath: opts.config, env, ledgerDir: opts.ledgerDir, now });
     if (!led) throw usage('publish-heal.js publishes what the ledger says a heal kept: add a `ledger` block to qa-config.json or pass --ledger-dir');
+    if (opts.approved !== undefined) {
+      if (env.QA_AUTONOMOUS !== undefined && env.QA_AUTONOMOUS !== '' && env.QA_AUTONOMOUS !== '0') throw usage('--approved is a person\'s approval (approve.js): this is an autonomous run (QA_AUTONOMOUS is set), so nothing was published');
+      if (!stdin || stdin.isTTY !== true) throw usage('--approved is a person\'s approval, given at a terminal (stdin is not one here), so nothing was published');
+      if (!isValidRunId(opts.approved)) throw usage('--approved takes the run id of the proposal a person approved');
+    }
     const guard = writeGuard({ env, configPath: opts.config, tierFlags: parseTierFlags(opts.tier), dryRun: opts.dryRun === true, cwd });
     const data = await publish({
-      branch: opts.branch, base: opts.base, remote: opts.remote, cwd, ledger: led.ledger, guard, preview: opts.preview === true, warn: (m) => stderr.write(`publish-heal.js: ${m}\n`),
+      branch: opts.branch, base: opts.base, remote: opts.remote, approved: opts.approved, cwd, ledger: led.ledger, guard, preview: opts.preview === true, warn: (m) => stderr.write(`publish-heal.js: ${m}\n`),
       runId: opts.runId || env.QA_RUN_ID || `publish-${new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`, ...(gh ? { gh } : {}),
     });
     out({ ok: true, data });

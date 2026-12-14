@@ -76,3 +76,33 @@ teardown() {
   [ "$status" -eq 0 ]
   [[ "$output" =~ "# fail 0" ]]
 }
+
+@test "apply.js builds a local qa/quarantine-<run> branch from the proposed changes and puts the checkout back, refusing a dirty, stale or odd one, with real git" {
+  run node_tests apply.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "evaluate.js runs the policy against the ledger: records the changes with their evidence, writes one proposal at propose, nothing at off" {
+  run node_tests evaluate.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "approve.js <run> quarantine builds and publishes the branch only for a person's confirmed, unforged, unexpired, current proposal, once" {
+  run node_tests approve.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "publish-heal.js --approved covers one quarantine branch of one approved run, never a heal, never off, never a halt, and the gate denies a model passing it" {
+  run node_tests approved.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "the launcher tells the run its kind and base, runs the policy stage after a completed nightly run, and treats a changed list file as a harness error" {
+  run node_tests launch.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}

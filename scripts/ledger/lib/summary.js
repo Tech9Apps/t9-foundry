@@ -132,6 +132,19 @@ function summarize({ runId, events, audit = [], flake = [], problems = [], audit
     if (quarantined.tests.length < QUARANTINE_LISTED) quarantined.tests.push({ spec: e.spec, name: e.name, status: e.status });
   }
 
+  // what the quarantine policy proposed in THIS run (scripts/quarantine/evaluate.js), and where it stands: a proposal for a person to approve (audit log: n 0, op "quarantine"), the decision
+  // on it, or a branch the harness built (quarantine.end). Nothing here changes the run's result: a proposal is for a person to look at.
+  const qAll = ev.filter((e) => e.type === 'quarantine.proposed');
+  const qProposed = qAll.slice(0, QUARANTINE_LISTED).map((e) => ({ change: e.change, spec: e.spec, name: e.name, flips: e.flips, runs: e.runs }));
+  const qAudit = audit.filter((e) => e.runId === runId && e.n === 0);
+  const qDecision = qAudit.filter((e) => e.type === 'approval').pop();
+  const qEnd = ev.filter((e) => e.type === 'quarantine.end').pop();
+  const quarantineChange = qProposed.length ? {
+    changes: qProposed, total: qAll.length,
+    state: qDecision ? qDecision.decision : qAudit.some((e) => e.type === 'proposal' && e.op === 'quarantine') ? 'proposed' : qEnd && qEnd.outcome === 'kept' ? 'branch' : 'recorded',
+    branch: qEnd && qEnd.outcome === 'kept' ? qEnd.branch : null,
+  } : null;
+
   const verdicts = ev.filter((e) => e.type === 'verdict').map((v) => {
     const write = WRITES.has(v.step) ? writesFor(auditIndex, v.token, runId, v.step) : { state: 'none' };
     return { token: v.token, test: v.test, rule: v.rule, class: v.class, confidence: v.confidence, action: v.action, step: v.step, item: v.item, itemFrom: v.itemFrom, write, outcome: outcomeOf(v, write, { auditDamaged }) };
@@ -173,7 +186,7 @@ function summarize({ runId, events, audit = [], flake = [], problems = [], audit
   return {
     runId, started: start ? start.ts : null, ended: end ? end.ts : null, framework: start && start.framework || null, ticket: start && start.ticket || null,
     finished, exit, complete: end ? end.complete === true : false, outcome, durationMs, totals, runs: phases.length, spent, stoppedBy,
-    verdicts, flaky, heals, quarantined, warnings: ev.filter((e) => e.type === 'warning').map((w) => (w.truncated ? `${w.message} (cut: the record was too long)` : w.message)),
+    verdicts, flaky, heals, quarantined, quarantineChange, warnings: ev.filter((e) => e.type === 'warning').map((w) => (w.truncated ? `${w.message} (cut: the record was too long)` : w.message)),
     problems: problems.map(String),
     green: Boolean(start) && finished && exit === 0 && end.complete === true && failed === 0 && !noTests && stoppedBy.length === 0 && problems.length === 0 && !verdicts.some((v) => v.outcome.waiting || v.outcome.unknown),
   };
@@ -235,6 +248,13 @@ function renderMarkdown(m) {
     if (qn > Math.min(m.quarantined.tests.length, MAX_LINES)) out.push(`- …and ${qn - Math.min(m.quarantined.tests.length, MAX_LINES)} more.`);
     out.push('');
   }
+  if (m.quarantineChange) {
+    const q = m.quarantineChange;
+    const where = { proposed: 'waiting for a person: approve it with approve.js <run> quarantine', approved: 'approved by a person', rejected: 'rejected by a person', expired: 'expired before anyone decided', branch: `the harness built the branch ${plain(q.branch || '', 100)}; it opens a pull request only at the auto tier, and a person merges it`, recorded: 'recorded' }[q.state] || q.state;
+    out.push(`### Quarantine changes proposed (${q.total})`, '', `The policy proposes these changes to the quarantine list: ${where}. A change reaches the list only by a pull request a person merges.`, '');
+    for (const c of q.changes.slice(0, MAX_LINES)) out.push(`- ${cell(c.change)} ${cell(c.name)} (${cell(c.spec || 'no file')}): ${num(c.flips)} flips in ${num(c.runs)} runs`);
+    out.push('');
+  }
   if (m.flaky.length) {
     out.push('### Flaky in this run, and how often over recent runs', '');
     for (const f of m.flaky.slice(0, MAX_LINES)) out.push(f.history ? `- ${cell(f.name)}: flipped in this run, and in ${f.history.flips} of its last ${f.history.runsSeen} run(s) (${pct(f.history.rate)})` : `- ${cell(f.name)}: flipped in this run (no earlier history)`);
@@ -260,6 +280,7 @@ function renderSlack(m, { max = 3000 } = {}) {
   const t = m.totals;
   const lines = [`*QA run ${plain(m.runId)}: ${m.outcome}*`, `${num(t.total)} tests, ${num(t.passed)} passed, ${num(t.failed)} failed · ${duration(m.durationMs)} · ${spendLine(m.spent)}`];
   if (m.quarantined.failed + m.quarantined.passed + m.quarantined.skipped) lines.push(`quarantined: ${m.quarantined.failed} failed, ${m.quarantined.passed} passed (not counted as failures)`);
+  if (m.quarantineChange) lines.push(`quarantine: ${m.quarantineChange.total} change(s) proposed (${m.quarantineChange.state})`);
   for (const v of m.verdicts.slice(0, 15)) lines.push(`• ${plain(v.test || v.token, 100)} (${plain(v.class, 30)}, ${pct(v.confidence)}): ${v.outcome.text}`);
   if (m.verdicts.length > 15) lines.push(`…and ${m.verdicts.length - 15} more failure(s).`);
   for (const w of m.warnings.slice(0, 5)) lines.push(`warning: ${plain(w, 200)}`);

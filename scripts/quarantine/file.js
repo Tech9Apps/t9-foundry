@@ -148,4 +148,7 @@ function applyChanges(entries, changes, { now = Date.now, by = 'policy' } = {}) 
   return { entries: out.sort(order), applied, skipped };
 }
 
-module.exports = { read, write, serialize, parse, applyChanges, normalizeSpec, keyOf, VERSION, MAX_ENTRIES, MAX_FILE_BYTES };
+// What the list holds, as one comparable value: the hash of its canonical text. A proposal records the hash of the list it was computed against, and apply.js refuses when the list on the branch it starts from has a different one.
+const listHash = (entries) => require('node:crypto').createHash('sha256').update(serialize(entries)).digest('hex');
+
+module.exports = { listHash, read, write, serialize, parse, applyChanges, normalizeSpec, keyOf, VERSION, MAX_ENTRIES, MAX_FILE_BYTES };
