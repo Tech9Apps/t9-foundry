@@ -33,7 +33,7 @@ const VERSION = /^\d+\.\d+\.\d+$/;
 
 // { mcpServers: { <server>: { command, args } } } for `--mcp-config`. The browser is isolated (a memory profile) and headless, goes through the proxy on loopback (loopback too: Chromium
 // skips a proxy for it unless told with <-loopback>), writes automatic files into the launcher's own output folder, and is given nothing that widens it.
-function mcpConfig({ server, version, proxyPort, origin, outputDir, storageState }) {
+function mcpConfig({ server, version, proxyPort, origin, outputDir, storageState, browserConfig }) {
   if (!SERVER.test(String(server))) throw usage('the browser server name is not a plain name');
   if (!VERSION.test(String(version))) throw usage('the browser server version must be exact, such as 0.0.87');
   if (!Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535) throw usage('the proxy port is not a port number');
@@ -41,6 +41,11 @@ function mcpConfig({ server, version, proxyPort, origin, outputDir, storageState
   if (!o || o.text !== origin) throw usage('the origin must be scheme://host[:port] and nothing more');
   if (typeof outputDir !== 'string' || !path.isAbsolute(outputDir)) throw usage('the output folder must be an absolute path');
   const args = ['-y', `@playwright/mcp@${version}`, '--isolated', '--headless', '--proxy-server', `http://127.0.0.1:${proxyPort}`, '--proxy-bypass', '<-loopback>', '--allowed-origins', origin, '--output-dir', outputDir];
+  // a config file the launcher writes (scripts/explore/run.js): launch options the command line has no flag for
+  if (browserConfig !== undefined) {
+    if (typeof browserConfig !== 'string' || !path.isAbsolute(browserConfig)) throw usage('the browser config must be an absolute path');
+    args.push('--config', browserConfig);
+  }
   if (storageState !== undefined) {
     if (typeof storageState !== 'string' || !path.isAbsolute(storageState)) throw usage('the storage state must be an absolute path');
     args.push('--storage-state', storageState);

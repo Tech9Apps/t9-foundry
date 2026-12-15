@@ -34,3 +34,27 @@ teardown() {
   [ "$status" -eq 0 ]
   [[ "$output" =~ "# fail 0" ]]
 }
+
+@test "findings: the closed kinds, the origin, the words (no token, marker, markup, mention or link) and the evidence masking, and the draft check both model sessions share" {
+  run node_tests findings.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "verdicts: a finding becomes a file-bug step marked exploratory, fingerprinted on kind and page, and the cap holds (propose records it, act.js refuses it, zero tracker writes)" {
+  run node_tests verdicts.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "the exploratory session's command line has its own builder and assertion, the draft session's is not loosened, and the stream is counted and reconciled with the hook's log" {
+  run node_tests session.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
+@test "the launcher's explore kind: off without a block, the proxy and the generated files, a clean environment, the proof before the findings, and a finding only ever proposed" {
+  run node_tests launch-explore.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}

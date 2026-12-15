@@ -199,7 +199,18 @@ describe('the guard log: proof that it ran', () => {
     const rows = w.lines('guard.log').map((l) => JSON.parse(l));
     assert.deepEqual(rows.map((r) => [r.phase, r.decision]), [['pre', 'allow'], ['pre', 'deny'], ['pre', 'allow'], ['post', 'ok']]);
     assert.equal(rows[1].code, 'TOOL_NOT_ALLOWED');
-    assert.deepEqual(guard.readGuardLog(w.dir), { pre: 3, allow: 2, deny: 1, post: 1, tripped: false, torn: 0 });
+    assert.deepEqual(guard.readGuardLog(w.dir), { pre: 3, allow: 2, deny: 1, post: 1, pages: 1, tripped: false, torn: 0 });
+  });
+
+  test('a response counts as a page on the test environment only if it reports a Page URL on the origin: not no URL, not about:blank, not an error page', () => {
+    const w = world();
+    post(w, TOOL('browser_console_messages'), 'no url here');
+    post(w, NAV, '- Page URL: about:blank');
+    post(w, NAV, '- Page URL: chrome-error://chromewebdata/');
+    assert.equal(guard.readGuardLog(w.dir).post, 3);
+    assert.equal(guard.readGuardLog(w.dir).pages, 0);
+    post(w, NAV, '- Page URL: http://localhost:4173/Closet/cart');
+    assert.equal(guard.readGuardLog(w.dir).pages, 1);
   });
 
   test('a denial for a payload nobody could read is logged too, and a log with a torn line is counted as torn, not trusted', () => {
@@ -208,7 +219,7 @@ describe('the guard log: proof that it ran', () => {
     assert.equal(guard.readGuardLog(w.dir).deny, 1);
     fs.appendFileSync(path.join(w.dir, 'guard.log'), '{"phase":"pre","dec');
     assert.equal(guard.readGuardLog(w.dir).torn, 1);
-    assert.deepEqual(guard.readGuardLog(path.join(w.root, 'nope')), { pre: 0, allow: 0, deny: 0, post: 0, tripped: false, torn: 0 });
+    assert.deepEqual(guard.readGuardLog(path.join(w.root, 'nope')), { pre: 0, allow: 0, deny: 0, post: 0, pages: 0, tripped: false, torn: 0 });
   });
 
   test('model-chosen text (a URL, an element name) is cut and made one line before it is written', () => {

@@ -71,6 +71,14 @@ describe('the MCP configuration and the origin it is locked to', () => {
     assert.ok(!mcpConfig({ server: 'playwright', version: '0.0.87', proxyPort: 1, origin, outputDir: '/o' }).mcpServers.playwright.args.includes('--storage-state'));
   });
 
+  test('a browser config file, when given, is passed with --config and must be an absolute path', () => {
+    const ok = { server: 'playwright', version: '0.0.87', proxyPort: 1, origin, outputDir: '/o' };
+    const args = mcpConfig({ ...ok, browserConfig: '/run/browser.json' }).mcpServers.playwright.args;
+    assert.equal(args[args.indexOf('--config') + 1], '/run/browser.json');
+    assert.ok(!mcpConfig(ok).mcpServers.playwright.args.includes('--config'));
+    for (const bad of ['browser.json', 5, '']) assert.throws(() => mcpConfig({ ...ok, browserConfig: bad }), /absolute/, String(bad));
+  });
+
   test('a version, a port, an origin or a server name that is not plain is refused', () => {
     const ok = { server: 'playwright', version: '0.0.87', proxyPort: 1, origin, outputDir: '/o' };
     for (const bad of [{ version: 'latest' }, { version: '1.0.0;x' }, { proxyPort: 0 }, { proxyPort: 70000 }, { proxyPort: '80' }, { origin: 'http://a.example/path' }, { origin: 'a.example' }, { server: 'A B' }, { outputDir: 'relative' }]) {

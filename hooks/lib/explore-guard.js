@@ -131,26 +131,29 @@ function decidePost({ payload, configPath, dir } = {}) {
   const budget = { left: MAX_RESPONSE, over: false };
   const texts = strings(payload.tool_response, [], 0, budget);
   if (budget.over) return trip('a tool response was too large or too deeply nested to check for the page URL', payload.tool_name);
+  let onOrigin = false;
   for (const text of texts) {
     for (const m of text.matchAll(/Page URL:\s*(\S+)/g)) {
       const url = m[1];
       if (url === 'about:blank' || /^chrome-error:\/\//.test(url)) continue;
       if (!urlOk(url, ctx)) return trip(`after ${cut(payload.tool_name, 60)} the page was at ${cut(url, 160)}`, payload.tool_name);
+      onOrigin = true;
     }
   }
-  appendLog(dir, { phase: 'post', tool: cut(payload.tool_name, 120), decision: 'ok' });
+  // `page: true` is the sign that the browser really showed a page on the test environment: the launcher will not believe a run in which none ever did
+  appendLog(dir, { phase: 'post', tool: cut(payload.tool_name, 120), decision: 'ok', ...(onOrigin ? { page: true } : {}) });
   return { tripped: false };
 }
 
 // The guard log as numbers: how many calls the hook decided, how many of each, and whether the wire is tripped. A line that does not parse (a torn write) is counted, not trusted.
 function readGuardLog(dir) {
-  const out = { pre: 0, allow: 0, deny: 0, post: 0, tripped: false, torn: 0 };
+  const out = { pre: 0, allow: 0, deny: 0, post: 0, pages: 0, tripped: false, torn: 0 };
   let text = '';
   try { text = fs.readFileSync(files(dir).log, 'utf8'); } catch { /* none yet */ }
   for (const line of text.split('\n').filter(Boolean)) {
     let r;
     try { r = JSON.parse(line); } catch { out.torn += 1; continue; }
-    if (r.phase === 'pre') { out.pre += 1; if (r.decision === 'allow') out.allow += 1; else out.deny += 1; } else if (r.phase === 'post') out.post += 1;
+    if (r.phase === 'pre') { out.pre += 1; if (r.decision === 'allow') out.allow += 1; else out.deny += 1; } else if (r.phase === 'post') { out.post += 1; if (r.page === true) out.pages += 1; }
   }
   out.tripped = fs.existsSync(files(dir).wire);
   return out;

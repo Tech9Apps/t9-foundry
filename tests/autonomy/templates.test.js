@@ -14,7 +14,7 @@ const path = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
 
 const DIR = path.resolve(__dirname, '..', '..', 'templates', 'ci');
-const NAMES = ['qa-on-ticket.yml', 'qa-nightly.yml', 'qa-on-pr.yml'];
+const NAMES = ['qa-on-ticket.yml', 'qa-nightly.yml', 'qa-on-pr.yml', 'qa-explore.yml'];
 const text = (n) => fs.readFileSync(path.join(DIR, n), 'utf8');
 const indent = (l) => l.length - l.trimStart().length;
 const made = [];
@@ -35,7 +35,7 @@ function runLinesOf(t) {
 }
 
 describe('CI templates: text', () => {
-  test('all three exist', () => {
+  test('all four exist', () => {
     for (const n of NAMES) assert.ok(fs.existsSync(path.join(DIR, n)), n);
   });
 
@@ -62,7 +62,7 @@ describe('CI templates: text', () => {
   test('they run the launcher, and nothing that skips the hooks or the permission checks', () => {
     for (const n of NAMES) {
       const t = text(n).replace(/^\s*#.*$/gm, '');
-      assert.match(t, /run-autonomous\.sh (ticket|nightly|pr) /, n);
+      assert.match(t, /run-autonomous\.sh (ticket|nightly|pr|explore) /, n);
       assert.ok(!/--bare|dangerously-skip-permissions|bypassPermissions|allowedTools|allowed-tools/.test(t), n);
     }
   });
@@ -77,7 +77,7 @@ describe('CI templates: text', () => {
 
   test('each has a concurrency group; the ones that write never cancel a run in flight; the ticket group is per ticket and an unrelated label gets a group of its own', () => {
     for (const n of NAMES) assert.match(text(n), /^concurrency:\n\s+group: .+\n\s+cancel-in-progress: (true|false)/m, n);
-    for (const n of ['qa-on-ticket.yml', 'qa-nightly.yml']) assert.match(text(n), /cancel-in-progress: false/, n);
+    for (const n of ['qa-on-ticket.yml', 'qa-nightly.yml', 'qa-explore.yml']) assert.match(text(n), /cancel-in-progress: false/, n);
     const g = /^\s+group: (qa-ticket-.+)$/m.exec(text('qa-on-ticket.yml'))[1];
     assert.match(g, /github\.event\.client_payload\.ticket \|\| github\.event\.issue\.number/, 'per ticket');
     assert.match(g, /'ready-for-qa'\) && 'run' \|\| github\.run_id/, 'a label that does not start a run gets its own group, so it cannot cancel a waiting run');
@@ -86,6 +86,8 @@ describe('CI templates: text', () => {
   test('permissions are named and narrow: the pull-request workflow is read-only, the others write only what publishing a heal branch needs', () => {
     assert.match(text('qa-on-pr.yml'), /^permissions:\n\s+contents: read\n/m);
     assert.ok(!/(write)/.test(text('qa-on-pr.yml').replace(/^\s*#.*$/gm, '')), 'no write permission in the pull-request workflow');
+    assert.match(text('qa-explore.yml'), /^permissions:\n {2}contents: read\n\n/m, 'the exploratory workflow is read-only: it files nothing');
+    assert.ok(!/write/.test(text('qa-explore.yml').replace(/^\s*#.*$/gm, '')), 'no write permission or token anywhere in it');
     for (const n of ['qa-on-ticket.yml', 'qa-nightly.yml']) {
       const perms = /^permissions:\n((?: {2}\S.*\n)+)/m.exec(text(n))[1];
       const keys = perms.split('\n').filter(Boolean).map((l) => l.trim().split(':')[0]).sort();
@@ -202,7 +204,7 @@ describe('CI templates: structure, from the parsed YAML', { skip: rubyOk ? false
   });
 
   test('the ledger is restored before the run and saved after it even when the run failed, under one key per run; proposals and the audit log are kept for a person', () => {
-    for (const n of ['qa-on-ticket.yml', 'qa-nightly.yml']) {
+    for (const n of ['qa-on-ticket.yml', 'qa-nightly.yml', 'qa-explore.yml']) {
       const steps = load(n).jobs.qa.steps;
       const restore = steps.find((s) => /^actions\/cache\/restore@/.test(s.uses || ''));
       const save = steps.find((s) => /^actions\/cache\/save@/.test(s.uses || ''));
@@ -269,7 +271,7 @@ describe('CI templates: details a mutation once got past', { skip: rubyOk ? fals
       assert.equal(ups[0].with['if-no-files-found'], 'ignore', n);
       assert.equal(ups[0].with['retention-days'], 14, n);
     }
-    for (const n of ['qa-nightly.yml', 'qa-on-ticket.yml']) {
+    for (const n of ['qa-nightly.yml', 'qa-on-ticket.yml', 'qa-explore.yml']) {
       for (const k of ['restore', 'save']) assert.equal(stepsOf(n).find((s) => new RegExp(`^actions/cache/${k}@`).test(s.uses || '')).with.path, '.qa-ledger', n);
     }
   });
@@ -353,6 +355,43 @@ describe('CI templates: the shell steps, run for real', { skip: rubyOk ? false :
       const noRef = runStep(step, { cwd: repo, env: { ...env, DEFAULT_BRANCH: 'develop' } });
       assert.notEqual(noRef.code, 0, `${n}: a default branch that is not present locally is fetched, and with no remote that fails the step instead of leaving a dangling origin/HEAD`);
       for (const bad of ['', 'a b', 'x;y', '$(id)', 'main\nx']) assert.notEqual(runStep(step, { cwd: repo, env: { ...env, DEFAULT_BRANCH: bad } }).code, 0, `${n}: default branch ${JSON.stringify(bad)}`);
+    }
+  });
+});
+
+// Phase 5, slice 6: the exploratory workflow. It is the one template whose run gives a model a browser, so what it must NOT have matters as much as what it has.
+describe('CI templates: the exploratory workflow', () => {
+  const clean = () => text('qa-explore.yml').replace(/^\s*#.*$/gm, '');
+
+  test('it runs weekly and by hand, and it starts the launcher\'s explore kind with no ticket and no flags for a test run', () => {
+    assert.match(text('qa-explore.yml'), /schedule:\n\s+- cron: '\d{1,2} \d{1,2} \* \* [0-6]'/, 'one run a week, on a fixed day');
+    assert.match(text('qa-explore.yml'), /workflow_dispatch/);
+    assert.match(clean(), /run-autonomous\.sh explore --config "\$GITHUB_WORKSPACE\/qa-config\.json"\n/);
+  });
+
+  test('it holds no tracker token, no push credential and no way to file: nothing but the model key (and the job token for gh)', () => {
+    const c = clean();
+    assert.ok(!/QA_TRACKER_TOKEN|QA_SLACK_WEBHOOK|GIT_PUSH_TOKEN|extraheader|Prepare git/.test(c));
+    assert.deepEqual([...c.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]).sort(), ['ANTHROPIC_API_KEY', 'QA_HARNESS_TOKEN']);
+  });
+
+  test('what it uploads is the plan, the findings and the proposals, never the browser\'s own output folder', () => {
+    const up = /name: Keep the results[\s\S]*$/.exec(clean())[0];
+    assert.match(up, /qa-results\/explore\/\*\/plan\.json/);
+    assert.match(up, /qa-results\/explore\/\*\/findings\.json/);
+    assert.ok(!/browser|qa-results\/\s*$|qa-results\/explore\/?\s*$/m.test(up.replace(/qa-results\/explore\/\*\/(plan|findings)\.json/g, '')), 'no broad qa-results path');
+  });
+
+  test('the browser install is pinned: its version comes from a variable and is checked as an exact version, and the CLI and browser are installed before the run', { skip: rubyOk ? false : 'ruby is not installed' }, () => {
+    const steps = load('qa-explore.yml').jobs.qa.steps;
+    const install = steps.find((s) => /^Install the browser/.test(s.name));
+    assert.equal(install.if, "env.QA_PROCEED == '1'");
+    assert.ok(!/\$\{\{/.test(install.run));
+    assert.ok(steps.indexOf(install) < steps.findIndex((s) => s.name === 'Run'));
+    const good = runStep({ run: install.run.replace(/^npx .*$/m, 'echo installing') }, { env: { QA_PLAYWRIGHT_VERSION: '1.55.0' } });
+    assert.equal(good.code, 0, good.out);
+    for (const bad of ['', 'latest', '1.55', '1.55.0; id', 'x\n1.55.0', '1.55.0\nx']) {
+      assert.notEqual(runStep({ run: install.run.replace(/^npx .*$/m, 'echo installing') }, { env: { QA_PLAYWRIGHT_VERSION: bad } }).code, 0, JSON.stringify(bad));
     }
   });
 });

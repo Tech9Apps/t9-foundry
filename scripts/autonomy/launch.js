@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 
-// The entry point of an unattended run: scripts/run-autonomous.sh <ticket|nightly|pr> [id] runs this. The design is docs/phase-4-design.md, "The launcher".
+// The entry point of an unattended run: scripts/run-autonomous.sh <ticket|nightly|pr|explore> [id] runs this. The design is docs/phase-4-design.md, "The launcher".
 //
-//   node scripts/autonomy/launch.js <ticket ID | pr N | nightly> [--config P] [--tier action=tier ...] [--dry-run] [--skip-network] [--quarantine-base REF] [-- <flags for orchestrate.js>]
+//   node scripts/autonomy/launch.js <ticket ID | pr N | nightly | explore> [--config P] [--tier action=tier ...] [--dry-run] [--skip-network] [--quarantine-base REF] [-- <flags for orchestrate.js>]
 //
 // In order, and each step only if the one before allowed it:
 //   1. the kill switch, then the project's config and ledger (an unattended run that cannot remember what it wrote cannot tell a repeat from a new write)
@@ -18,6 +18,9 @@
 //   8. report.js (the summary; Slack only at postResults=auto and only if a webhook is in the environment), then ledger budget-record
 // Every child gets QA_AUTONOMOUS=1 and QA_CONTEXT_MODE=config whatever the caller's environment said, QA_RUN_ID, and the tiers this run was asked for (QA_TIERS, QA_DRY_RUN). The kill
 // switch is looked at again before every stage that can write. The launcher never passes a flag that skips hooks or permission checks, or an allow-list, to anything (lib/headless.js refuses them, and a test greps for them).
+// A fourth kind, `explore`, has no test run: it runs the exploratory stage (scripts/explore/run.js: a model with a browser, behind a proxy that lets it reach the test environment only) in place of step 4 and
+// goes on to 6 and 8. Its findings are plan steps marked `origin: "exploratory"`, which can only ever be PROPOSED (lib/proposals.js capTier), whatever the tier. Exit 0 = nothing found, 1 = findings (proposed), 2 = the
+// proof that the guard ran did not hold (the findings are thrown away), 3 = halted, 5 = the session hit its cost cap. With no `explore` block in qa-config.json it does nothing and exits 0.
 // Output: { ok, data: { runId, kind, complete, stages[], warnings[], error? } }. Exit codes: 0 passed (or nothing to do) · 1 tests failed (triaged, acted on or proposed per tier) ·
 // 2 harness error · 3 halted by the kill switch · 4 refused to start (a lock or a cooldown) · 5 stopped by a budget (wall clock, cost, turns): complete is false.
 
@@ -30,15 +33,17 @@ const { enabledLedger } = require('../ledger/lib/enable');
 const { ticketProblem } = require('../ledger/lib/locks');
 const { parseTierFlags } = require('./lib/tiers');
 const { writeGuard, strictest } = require('./lib/may-write');
-const { STEP_OP, STEP_ACTIONS, own } = require('./lib/proposals');
+const { STEP_OP, STEP_ACTIONS, own, capTier } = require('./lib/proposals');
 const { buildClaudeArgs, assertSafeArgs, draftPrompt, parseSession, parseDrafts, MAX_REQUESTS } = require('./lib/headless');
 const { haltSource } = require('../../hooks/lib/tier-guard');
+const { exploreStage, inspect: inspectExplore } = require('../explore/run');
+const { startProxy: realStartProxy } = require('../explore/proxy');
 const { quarantineSettings } = require('../quarantine/settings');
 const { validRef } = require('../quarantine/load');
 const crypto = require('crypto');
 
 const EXIT = { PASS: 0, FAILED: 1, HARNESS: 2, HALTED: 3, REFUSED: 4, BUDGET: 5 };
-const KINDS = ['ticket', 'nightly', 'pr'];
+const KINDS = ['ticket', 'nightly', 'pr', 'explore'];
 const FLAGS = {
   '--config': { key: 'config' },
   '--tier': { key: 'tiers', list: true },
@@ -70,6 +75,7 @@ function cwdFrom(runFlags, fallback) {
 function validate(kind, id, runFlags = []) {
   if (!KINDS.includes(kind)) throw usage(`the first argument is ${KINDS.join(', ')}`);
   if (kind === 'nightly' && id !== undefined) throw usage('nightly takes no id');
+  if (kind === 'explore' && (id !== undefined || runFlags.length)) throw usage('explore takes no id and no flags for orchestrate.js: there is no test run');
   if (kind === 'ticket' && (id === undefined || ticketProblem(id))) throw usage(`a ticket run needs the ticket id${id === undefined ? '' : `: ${ticketProblem(id)}`}`);
   if (kind === 'pr' && !/^[1-9]\d{0,9}$/.test(String(id))) throw usage('a pr run needs the pull request number');
   for (const f of runFlags) {
@@ -82,7 +88,7 @@ function parseArgs(argv) {
   const at = argv.indexOf('--');
   const head = at < 0 ? argv : argv.slice(0, at);
   const runFlags = at < 0 ? [] : argv.slice(at + 1);
-  if (head.length > 2) throw usage('expected <ticket ID | pr N | nightly>, then optionally -- and flags for orchestrate.js');
+  if (head.length > 2) throw usage('expected <ticket ID | pr N | nightly | explore>, then optionally -- and flags for orchestrate.js');
   const [kind, id] = head;
   validate(kind, id, runFlags);
   return { kind, id, runFlags };
@@ -92,7 +98,7 @@ const stamp = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\
 const runIdFor = (kind, id, ms) => `auto-${kind}${id === undefined ? '' : `-${String(id).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60)}`}-${stamp(ms)}`;
 const parseDoc = (text) => { try { const d = JSON.parse(String(text)); return d && typeof d === 'object' ? d : null; } catch { return null; } };
 
-async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cwd = process.cwd(), configPath, tierFlags = {}, dryRun = false, skipNetwork = false, quarantineBase, exec, now = Date.now, chooseModel = () => undefined, claudeBin = 'claude' }) {
+async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cwd = process.cwd(), configPath, tierFlags = {}, dryRun = false, skipNetwork = false, quarantineBase, exec, now = Date.now, chooseModel = () => undefined, claudeBin = 'claude', startProxy = realStartProxy }) {
   const startedAt = now();
   const data = { runId: null, kind, complete: true, stages: [], warnings: [] };
   const done = (code, extra = {}) => ({ code, data: { ...data, ...extra } });
@@ -127,6 +133,13 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
   // 1. the kill switch comes before everything, the ledger second
   if (halted('start')) return done(EXIT.HALTED);
   if (!led) return done(EXIT.HARNESS, { error: 'the launcher needs the run ledger: add a `ledger` block to qa-config.json' });
+
+  // an exploratory run is off unless the project wrote an `explore` block: nothing starts without one (no preflight, no proxy, no model), and a bad block is a harness error before anything does
+  if (kind === 'explore') {
+    const probe = inspectExplore({ configFile: guard.file, runCwd: cwdFrom(runFlags, cwd) });
+    if (probe.off) { warn('the exploratory stage is not turned on: qa-config.json has no "explore" block, so nothing was run'); return done(EXIT.PASS, { skipped: 'explore' }); }
+    if (probe.error) return done(EXIT.HARNESS, { error: probe.error });
+  }
 
   const tierOf = (actions) => strictest(actions.map((a) => guard.tiers.actions[a].effective));
   const childEnv = (extra = {}) => {
@@ -173,19 +186,39 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
   const limits = (((parseDoc(chk.stdout) || {}).data || {}).limits) || {};
   const sessionCap = Number.isFinite(limits.maxCostUsd) && limits.maxCostUsd > 0 ? limits.maxCostUsd : DEFAULT_SESSION_USD;
 
-  // 4. the code stages. A green run ends here, with no model.
+  // 4. the code stages. A green run ends here, with no model. An exploratory run has no test run: its stage is the model with a browser (scripts/explore/run.js).
   if (halted('before-orchestrate')) return done(EXIT.HALTED);
   const healAuto = tierOf(['healTests']) === 'auto';
-  const orch = await node('orchestrate', script('triage', 'orchestrate.js'), [...cfg, '--run-id', runId, ...(ticket ? ['--ticket', ticket] : []), ...(healAuto ? [] : ['--no-heal']), '--run-kind', kind, ...(quarantineBase ? ['--quarantine-base', quarantineBase] : []), ...runFlags]);
-  const odoc = parseDoc(orch.stdout);
-  if (orch.code === 4) return done(EXIT.REFUSED, { error: 'the run was refused: a lock or a cooldown' });
-  if (orch.code !== 0 && orch.code !== 5) return done(EXIT.HARNESS, { error: `the run could not be completed (orchestrate.js exit ${orch.code})` });
-  if (!odoc || !odoc.data) return done(EXIT.HARNESS, { error: 'orchestrate.js printed no result' });
-  const result = odoc.data;
-  let code = orch.code === 5 ? EXIT.BUDGET : result.status === 'green' ? EXIT.PASS : EXIT.FAILED;
-  if (orch.code === 5) data.complete = false;
   const spent = { costUsd: null, turns: null };
   let stop = null; // 'halted' | 'harness' | 'budget'
+  let orch; let result; let code;
+  let exploreDrafts = {}; // an exploratory finding's draft is written by code (scripts/explore/verdicts.js), so a run of that kind has no draft session
+  if (kind === 'explore') {
+    const ex = await exploreStage({
+      runId, runCwd, configFile: guard.file, repoRoot, env: modelEnv(childEnv()), exec, claudeBin, model: chooseModel('explore'), sessionCap,
+      wallMs: Number.isFinite(limits.maxWallClockMs) && limits.maxWallClockMs > 0 ? limits.maxWallClockMs : 900000, startProxy, halted,
+    });
+    stage('explore', ex.status === 'ok' ? 0 : ex.status === 'halted' ? 3 : ex.status === 'budget' ? 5 : 2);
+    if (ex.status === 'halted') return done(EXIT.HALTED);
+    for (const w of ex.warnings) warn(w);
+    spent.costUsd = ex.spent.costUsd; spent.turns = ex.spent.turns;
+    if (ex.toolCalls !== undefined) data.explore = { toolCalls: ex.toolCalls, findings: ex.findings };
+    orch = { code: 0 };
+    result = { status: 'explore-failed' };
+    code = EXIT.PASS;
+    if (ex.status === 'budget') { stop = 'budget'; data.complete = false; data.error = ex.error; code = EXIT.BUDGET; }
+    else if (ex.status !== 'ok') { stop = 'harness'; data.complete = false; data.error = ex.error; code = EXIT.HARNESS; }
+    else { result = { status: ex.findings ? 'explored' : 'green', files: { plan: ex.planFile } }; exploreDrafts = ex.drafts; code = ex.findings ? EXIT.FAILED : EXIT.PASS; }
+  } else {
+    orch = await node('orchestrate', script('triage', 'orchestrate.js'), [...cfg, '--run-id', runId, ...(ticket ? ['--ticket', ticket] : []), ...(healAuto ? [] : ['--no-heal']), '--run-kind', kind, ...(quarantineBase ? ['--quarantine-base', quarantineBase] : []), ...runFlags]);
+    const odoc = parseDoc(orch.stdout);
+    if (orch.code === 4) return done(EXIT.REFUSED, { error: 'the run was refused: a lock or a cooldown' });
+    if (orch.code !== 0 && orch.code !== 5) return done(EXIT.HARNESS, { error: `the run could not be completed (orchestrate.js exit ${orch.code})` });
+    if (!odoc || !odoc.data) return done(EXIT.HARNESS, { error: 'orchestrate.js printed no result' });
+    result = odoc.data;
+    code = orch.code === 5 ? EXIT.BUDGET : result.status === 'green' ? EXIT.PASS : EXIT.FAILED;
+    if (orch.code === 5) data.complete = false;
+  }
 
   // orchestrate was run in `cwd`, so a relative path it reports is relative to that, not to wherever this process was started
   const planFile = result.files && typeof result.files.plan === 'string' ? path.resolve(cwd, result.files.plan) : null;
@@ -194,12 +227,14 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
     try { plan = readJson(planFile, { unwrap: true }); } catch (e) { warn(`the plan could not be read: ${e.message}`); }
     if (plan && plan.runId !== runId) { warn(`the plan is for run ${JSON.stringify(String(plan.runId).slice(0, 60))}, not this run: it is not acted on`); plan = null; stop = 'harness'; }
     const steps = plan && Array.isArray(plan.actions) ? plan.actions.filter((a) => a && typeof a === 'object' && own(STEP_OP, a.step)) : [];
-    const tiered = steps.map((a) => ({ action: a, tier: tierOf(own(STEP_ACTIONS, a.step)) }));
-    const draftable = tiered.filter((t) => own(STEP_OP, t.action.step) === 'create-bug' && t.tier !== 'off' && TOKEN.test(String(t.action.token)));
+    // an exploratory step is capped at propose whatever the tier says (capTier); act.js would refuse it too
+    const tiered = steps.map((a) => ({ action: a, tier: capTier(a, tierOf(own(STEP_ACTIONS, a.step))) }));
+    const draftable = tiered.filter((t) => own(STEP_OP, t.action.step) === 'create-bug' && t.tier !== 'off' && t.action.origin !== 'exploratory' && TOKEN.test(String(t.action.token)));
     const draftsDir = path.join(path.dirname(planFile), 'drafts');
     // a fresh folder every run: a draft left by an earlier run (or a link put where the folder goes) is never read as this run's
     fs.rmSync(draftsDir, { recursive: true, force: true });
     fs.mkdirSync(draftsDir, { recursive: true, mode: 0o700 });
+    for (const [token, draft] of Object.entries(exploreDrafts)) if (TOKEN.test(token) && tiered.some((x) => x.action.token === token)) fs.writeFileSync(path.join(draftsDir, `${token}.json`), JSON.stringify(draft), { mode: 0o600 });
 
     // 5. words, if a step needs them
     if (draftable.length) {
@@ -299,12 +334,14 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
 }
 
 // A child process, with its output buffered (capped) and a timeout that kills it; the model session gets its prompt on stdin.
-function realExec(file, args, { env, cwd, input, timeoutMs = 300000 } = {}) {
+// `group: true` starts the child in its own process group and a timeout kills the whole group: the exploratory session starts a browser server and a browser, which would otherwise outlive it.
+function realExec(file, args, { env, cwd, input, timeoutMs = 300000, group = false } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(file, args, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(file, args, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: group === true });
+    const kill = (sig) => { try { if (group === true && child.pid) process.kill(-child.pid, sig); else child.kill(sig); } catch { try { child.kill(sig); } catch { /* already gone */ } } };
     const MAX = 20 * 1024 * 1024;
     let out = ''; let err = ''; let over = false;
-    const timer = setTimeout(() => { over = true; child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 5000).unref(); }, timeoutMs);
+    const timer = setTimeout(() => { over = true; kill('SIGTERM'); setTimeout(() => kill('SIGKILL'), 5000).unref(); }, timeoutMs);
     child.stdout.on('data', (d) => { if (out.length < MAX) out += d; });
     child.stderr.on('data', (d) => { if (err.length < MAX) err += d; });
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: 127, stdout: out, stderr: `${err}${e.message}` }); });
@@ -318,7 +355,7 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
   const out = jsonPrinter(stdout);
   try {
     if (!argv.length || argv[0] === '-h' || argv[0] === '--help') {
-      stderr.write('Usage: launch.js <ticket ID | pr N | nightly> [--config P] [--tier action=tier ...] [--dry-run] [--skip-network] [--quarantine-base REF] [-- <flags for orchestrate.js>]\n');
+      stderr.write('Usage: launch.js <ticket ID | pr N | nightly | explore> [--config P] [--tier action=tier ...] [--dry-run] [--skip-network] [--quarantine-base REF] [-- <flags for orchestrate.js>]\n');
       return argv.length ? 0 : EXIT.HARNESS;
     }
     const at = argv.indexOf('--');

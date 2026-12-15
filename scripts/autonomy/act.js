@@ -71,6 +71,8 @@ async function act({ plan, ledger, adapter, guard, drafts = {}, warn = () => {} 
     const actions = own(STEP_ACTIONS, action.step);
     const about = { step: action.step, token: action.token };
     const tier = strictest(actions.map((a) => guard.tiers.actions[a].effective));
+    // an exploratory step is never done by act.js, at any tier: it is only ever proposed, and a person's approval (approve.js) is the one way it reaches a tracker (docs/phase-5-design.md)
+    if (action.origin === 'exploratory' && tier !== 'off') { out.refused.push({ ...about, code: 'EXPLORATORY', reason: 'the step came from an exploratory session, which may only propose: propose.js records it and a person approves it' }); continue; }
     if (tier !== 'auto') { out.skipped.push({ ...about, tier, reason: tier === 'off' ? 'its tier is off' : 'its tier is propose: propose.js records it for a person to approve' }); continue; }
     const wrong = contradiction(action, runId);
     if (wrong) { out.refused.push({ ...about, code: 'PLAN', reason: `the plan contradicts itself: ${wrong}` }); continue; }
