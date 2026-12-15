@@ -180,8 +180,10 @@ function summarize({ runId, events, audit = [], flake = [], problems = [], audit
   const finished = Boolean(end);
   const exit = end ? end.exit : null;
   const durationMs = start && end ? Date.parse(end.ts) - Date.parse(start.ts) : null;
-  const noTests = Number.isFinite(totals.total) && totals.total === 0;
-  const outcome = !start ? 'no start recorded' : !finished ? 'did not finish' : stoppedBy.length ? 'stopped by its budget (partial)' : exit !== 0 ? `ended with an error (exit ${exit})` : failed > 0 ? `${failed} failed` : noTests ? 'ran no tests' : 'passed';
+  // an exploratory run (the launcher's `explore` kind) has no tests to count; what it found is proposals, which the audit log and `findings.json` carry
+  const explored = Boolean(start && start.framework === 'explore');
+  const noTests = !explored && Number.isFinite(totals.total) && totals.total === 0;
+  const outcome = !start ? 'no start recorded' : !finished ? 'did not finish' : stoppedBy.length ? 'stopped by its budget (partial)' : exit !== 0 ? `ended with an error (exit ${exit})` : explored ? 'explored the test environment' : failed > 0 ? `${failed} failed` : noTests ? 'ran no tests' : 'passed';
 
   return {
     runId, started: start ? start.ts : null, ended: end ? end.ts : null, framework: start && start.framework || null, ticket: start && start.ticket || null,

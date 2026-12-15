@@ -128,3 +128,9 @@ wrapper_project() { # a project with a ledger and nothing else: enough for the l
   [ "$status" -eq 0 ]
   [[ "$output" =~ "# fail 0" ]]
 }
+
+@test "the docs and skills name every action, config block and workflow the schema and templates offer, and their links land" {
+  run node_tests docs.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}

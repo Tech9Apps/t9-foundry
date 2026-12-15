@@ -25,6 +25,7 @@
 // 2 harness error · 3 halted by the kill switch · 4 refused to start (a lock or a cooldown) · 5 stopped by a budget (wall clock, cost, turns): complete is false.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { usage, readJson, jsonPrinter, parseFlags } = require('../lib/cli');
@@ -194,12 +195,16 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
   let orch; let result; let code;
   let exploreDrafts = {}; // an exploratory finding's draft is written by code (scripts/explore/verdicts.js), so a run of that kind has no draft session
   if (kind === 'explore') {
+    // orchestrate.js puts a run in the ledger; an exploratory run has no orchestrate stage, so the launcher does. Without a run.start, budget-record has no run to write the spend to (it refuses) and report.js cannot find the run.
+    // Flake history is built from test.result records only, so this adds nothing to it.
+    const inLedger = (type, fields) => { if (!led) return; try { led.ledger.record(runId, type, fields); } catch (e) { warn(`ledger: ${e.message}`); } };
+    inLedger('run.start', { framework: 'explore', pid: process.pid, host: os.hostname() }); // report.js reads `framework` to say what kind of run this was
     const ex = await exploreStage({
       runId, runCwd, configFile: guard.file, repoRoot, env: modelEnv(childEnv()), exec, claudeBin, model: chooseModel('explore'), sessionCap,
       wallMs: Number.isFinite(limits.maxWallClockMs) && limits.maxWallClockMs > 0 ? limits.maxWallClockMs : 900000, startProxy, halted,
     });
     stage('explore', ex.status === 'ok' ? 0 : ex.status === 'halted' ? 3 : ex.status === 'budget' ? 5 : 2);
-    if (ex.status === 'halted') return done(EXIT.HALTED);
+    if (ex.status === 'halted') { inLedger('run.end', { exit: EXIT.HALTED, complete: false }); return done(EXIT.HALTED); }
     for (const w of ex.warnings) warn(w);
     spent.costUsd = ex.spent.costUsd; spent.turns = ex.spent.turns;
     if (ex.toolCalls !== undefined) data.explore = { toolCalls: ex.toolCalls, findings: ex.findings };
@@ -209,6 +214,8 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
     if (ex.status === 'budget') { stop = 'budget'; data.complete = false; data.error = ex.error; code = EXIT.BUDGET; }
     else if (ex.status !== 'ok') { stop = 'harness'; data.complete = false; data.error = ex.error; code = EXIT.HARNESS; }
     else { result = { status: ex.findings ? 'explored' : 'green', files: { plan: ex.planFile } }; exploreDrafts = ex.drafts; code = ex.findings ? EXIT.FAILED : EXIT.PASS; }
+    // as orchestrate.js does: the exit is the stage's own (0 when it worked, findings or not: they are proposals), not the launcher's exit code for CI, which is 1 when something was found
+    inLedger('run.end', { exit: ex.status === 'ok' ? 0 : code, complete: ex.status === 'ok' });
   } else {
     orch = await node('orchestrate', script('triage', 'orchestrate.js'), [...cfg, '--run-id', runId, ...(ticket ? ['--ticket', ticket] : []), ...(healAuto ? [] : ['--no-heal']), '--run-kind', kind, ...(quarantineBase ? ['--quarantine-base', quarantineBase] : []), ...runFlags]);
     const odoc = parseDoc(orch.stdout);

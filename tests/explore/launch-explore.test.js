@@ -12,7 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { launch, parseArgs, EXIT, realExec } = require('../../scripts/autonomy/launch');
 const { assertSafeExploreArgs } = require('../../scripts/explore/session');
-const { stemOf } = require('../../scripts/ledger/lib/ledger');
+const { stemOf, openLedger } = require('../../scripts/ledger/lib/ledger');
 
 const REPO = path.resolve(__dirname, '..', '..');
 const ORIGIN = 'http://localhost:4173';
@@ -74,6 +74,32 @@ function setup({ config = {}, explore = {}, noExplore = false } = {}) {
   w.plan = () => JSON.parse(fs.readFileSync(path.join(dir, 'qa-results', 'explore', w.runId, 'plan.json'), 'utf8')).data;
   return w;
 }
+
+describe('launch explore: the run is in the ledger like any other', () => {
+  const eventsOf = (w) => openLedger({ dir: path.join(w.dir, 'ledger') }).readRun(w.runId).events;
+  test('a start, an end and the spend: so budget-record and report.js find the run, and the spend counts toward the budget', async () => {
+    const w = setup();
+    const r = await w.run();
+    assert.deepEqual(r.data.warnings.filter((x) => /report|budget-record|ledger/.test(x)), [], JSON.stringify(r.data.warnings));
+    const ev = eventsOf(w);
+    assert.deepEqual(ev.filter((e) => ['run.start', 'run.end', 'budget'].includes(e.type)).map((e) => e.type), ['run.start', 'run.end', 'budget']);
+    assert.equal(ev.find((e) => e.type === 'run.start').framework, 'explore', 'report.js reads this to say what kind of run it was');
+    const end = ev.find((e) => e.type === 'run.end');
+    assert.deepEqual([end.exit, end.complete], [0, true], 'findings are proposals: the run itself worked (the launcher still exits 1 so CI shows it)');
+    assert.equal(r.code, EXIT.FAILED);
+    assert.equal(ev.find((e) => e.type === 'budget').costUsd, 0.07);
+  });
+  test('a run whose proof failed ends as not complete, with the spend recorded all the same', async () => {
+    const w = setup();
+    w.script.tools = 0;
+    const r = await w.run();
+    assert.equal(r.code, EXIT.HARNESS);
+    const ev = eventsOf(w);
+    const end = ev.find((e) => e.type === 'run.end');
+    assert.deepEqual([end.exit, end.complete], [2, false]);
+    assert.equal(ev.find((e) => e.type === 'budget').costUsd, 0.07);
+  });
+});
 
 describe('launch explore: arguments', () => {
   test('explore takes no id and no flags for orchestrate.js (there is no test run)', () => {

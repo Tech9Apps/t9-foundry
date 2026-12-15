@@ -50,8 +50,25 @@ async function inProcess(mainFn, argv, { env, cwd, deps = {} }) {
   } finally { process.chdir(was); }
 }
 
+// The exploratory session, as the launcher sees it: a stream-json answer whose tool_use count the hook's log must agree with. The browser, the proxy and the model are not here; the log the hook
+// would have written is (the launcher reads it from the guard folder next to the MCP config it generated).
+function exploreSession(w, args, opts) {
+  w.exploreCalls = (w.exploreCalls || []).concat([{ args, env: opts.env || {}, cwd: opts.cwd, input: opts.input }]);
+  const s = w.explore;
+  const guardDir = path.join(path.dirname(args[args.indexOf('--mcp-config') + 1]), 'guard');
+  const pre = s.guardPre === undefined ? s.tools : s.guardPre;
+  const post = s.guardPost === undefined ? pre : s.guardPost;
+  const pages = s.guardPages === undefined ? post : s.guardPages;
+  const line = (o) => `${JSON.stringify(o)}\n`;
+  fs.writeFileSync(path.join(guardDir, 'guard.log'), Array.from({ length: pre }, () => line({ phase: 'pre', decision: 'allow' })).join('') + Array.from({ length: post }, (_, i) => line({ phase: 'post', decision: 'ok', ...(i < pages ? { page: true } : {}) })).join(''));
+  const uses = Array.from({ length: s.tools }, (_, i) => ({ type: 'tool_use', id: `t${i}`, name: 'mcp__playwright__browser_snapshot', input: {} }));
+  const lines = [{ type: 'system', subtype: 'init' }, ...(uses.length ? [{ type: 'assistant', message: { role: 'assistant', content: uses } }] : []),
+    { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.07, num_turns: 3, structured_output: { findings: s.findings } }];
+  return { code: 0, stdout: lines.map(line).join(''), stderr: '' };
+}
+
 // A project: a git repo with a bare origin, one kept heal branch the ledger says heal.js made, a ledger, the GitHub mock as the tracker.
-function world({ autonomy, budget, quarantine } = {}) {
+function world({ autonomy, budget, quarantine, explore } = {}) {
   const mock = createGithubMock();
   const dir = tmp();
   const remote = path.join(dir, 'remote.git');
@@ -78,7 +95,7 @@ function world({ autonomy, budget, quarantine } = {}) {
     ticketSource: { type: 'github', github: mock.settings },
     ledger: { dir: '.qa-ledger' },
     triage: { selfHeal: { enabled: true }, ...(quarantine ? { quarantine } : {}) }, // a heal happens only when the project allows it AND healTests is auto
-    ...(autonomy ? { autonomy } : {}), ...(budget ? { budget } : {}),
+    ...(autonomy ? { autonomy } : {}), ...(budget ? { budget } : {}), ...(explore ? { explore } : {}),
   }));
   const ledgerDir = path.join(repo, '.qa-ledger');
   const ledger = openLedger({ dir: ledgerDir });
@@ -92,6 +109,10 @@ function world({ autonomy, budget, quarantine } = {}) {
   w.beforeAct = null;
   w.ledgerOf = () => openLedger({ dir: ledgerDir }); // a hook the fake model runs: where a test flips the kill switch between two stages
   w.tests = [BUG, OK];
+  // Phase 5 part B: what the fake exploratory session does (see `exploreSession`), and the stand-in for the launcher's origin-lock proxy
+  w.explore = { tools: 2, findings: [], guardPre: undefined, guardPost: undefined, guardPages: undefined };
+  w.denied = []; w.proxies = []; w.proxyClosed = 0;
+  w.startProxy = async ({ allow }) => { w.proxies.push(allow); return { port: 45555, address: '127.0.0.1', denied: w.denied, close: async () => { w.proxyClosed += 1; } }; };
 
   const gh = (args) => {
     w.ghCalls.push(args);
@@ -110,6 +131,7 @@ function world({ autonomy, budget, quarantine } = {}) {
       const r = spawnSync('bash', args, { env, cwd, encoding: 'utf8' });
       return { code: r.status, stdout: r.stdout, stderr: r.stderr };
     }
+    if (name === 'claude' && args.includes('--mcp-config')) return exploreSession(w, args, opts);
     if (name === 'claude') {
       w.claudeCalls.push({ args, env, input: opts.input });
       if (w.beforeAct) w.beforeAct();
@@ -142,7 +164,7 @@ function world({ autonomy, budget, quarantine } = {}) {
   };
 
   w.run = (over = {}) => launch({
-    kind: 'nightly', runFlags: ['--framework', 'node'], configPath: config, repoRoot: REPO, cwd: repo, skipNetwork: true, exec, now: () => w.clock, ...over,
+    kind: 'nightly', runFlags: ['--framework', 'node'], configPath: config, repoRoot: REPO, cwd: repo, skipNetwork: true, exec, startProxy: w.startProxy, now: () => w.clock, ...over,
     env: { PATH: process.env.PATH, HOME: process.env.HOME, CLAUDE_PROJECT_DIR: repo, [mock.tokenEnv]: mock.token, QA_TRACKER_BASE_URL: mock.baseUrl, QA_SLACK_WEBHOOK: WEBHOOK, ...(over.env || {}) },
   });
   return w;
@@ -390,5 +412,128 @@ describe('acceptance, Phase 5 part A: quarantine, end to end, against mocks', ()
     assert.equal((await inProcess(approve.main, argv, { env: { CLAUDE_PROJECT_DIR: w.repo }, cwd: w.repo, deps: { stdin: { isTTY: false }, gh: w.gh } })).code, 2);
     assert.deepEqual(w.remoteRefs(), ['refs/heads/main']);
     assert.equal(w.audit('approval').length, 0);
+  });
+});
+
+describe('acceptance, Phase 5 part B: lifting a quarantine, and exploratory testing, end to end, against mocks', () => {
+  const { seedHistory } = require('../quarantine/world');
+  const FILE = require('../../scripts/quarantine/file');
+  const approve = require('../../scripts/autonomy/approve');
+  const ENTRY = { spec: 'e2e/a.spec.ts', name: 'logs in', since: '2026-11-01T00:00:00Z', reason: 'flaky: 8 flips in 20 runs (rate 0.4)', evidence: { runs: 20, flips: 8, rate: 0.4, window: 20 }, by: 'policy' };
+
+  test('a quarantined test that stays clean for twenty runs is proposed for lifting: a person approves, the pull request is merged, and the next run proposes nothing', async () => {
+    const w = world({ autonomy: { actions: { quarantine: 'propose' } }, quarantine: {} });
+    w.tests = [OK];
+    fs.writeFileSync(path.join(w.repo, 'qa-quarantine.json'), FILE.serialize([ENTRY]));
+    git(w.repo, 'add', 'qa-quarantine.json'); git(w.repo, 'commit', '-q', '-m', 'quarantine: logs in'); git(w.repo, 'push', '-q', 'origin', 'main');
+    seedHistory(w.ledgerDir, { flaky: { 'e2e/a.spec.ts :: logs in': [] } }); // twenty runs, since the day it was listed, in which it never failed
+    const r = await w.run();
+    assert.equal(r.code, EXIT.PASS, JSON.stringify(r.data));
+    const proposalFile = path.join(w.ledgerDir, 'proposals', require('../../scripts/ledger/lib/ledger').stemOf(r.data.runId), 'quarantine.json');
+    const proposal = JSON.parse(fs.readFileSync(proposalFile, 'utf8'));
+    assert.deepEqual(proposal.input.changes.map((c) => [c.change, c.spec, c.name]), [['lift', 'e2e/a.spec.ts', 'logs in']]);
+    assert.equal(w.writes().length, 0, 'zero write calls to the tracker');
+    assert.deepEqual(w.remoteRefs(), ['refs/heads/main'], 'no push');
+
+    const a = await inProcess(approve.main, [r.data.runId, 'quarantine', '--config', w.config, '--cwd', w.repo, '--confirm', proposal.inputHash.slice(0, 12)], { env: { CLAUDE_PROJECT_DIR: w.repo, USER: 'dana' }, cwd: w.repo, deps: { stdin: { isTTY: true }, gh: (args) => w.ghCalls.push(args) && (args[1] === 'list' ? '[]' : 'https://github.example/o/r/pull/9\n') } });
+    assert.equal(a.code, 0, a.stdout + a.stderr);
+    const branch = `qa/quarantine-${r.data.runId}`;
+    assert.deepEqual(JSON.parse(git(w.repo, 'show', `${branch}:qa-quarantine.json`)).tests, [], 'the entry is gone from the list on the branch');
+    assert.equal(git(w.repo, 'branch', '--show-current'), 'main');
+
+    git(w.repo, 'merge', '-q', '--ff-only', branch); git(w.repo, 'push', '-q', 'origin', 'main');
+    w.clock += 24 * 60 * 60 * 1000;
+    const next = await w.run();
+    assert.equal(next.code, EXIT.PASS, JSON.stringify(next.data));
+    assert.equal(fs.existsSync(path.join(w.ledgerDir, 'proposals', require('../../scripts/ledger/lib/ledger').stemOf(next.data.runId), 'quarantine.json')), false, 'nothing left to lift');
+  });
+
+  const ORIGIN = 'https://staging.example.com';
+  const FINDING = { kind: 'console-error', title: 'Cart page throws on load', url: `${ORIGIN}/cart`, steps: [`navigate to ${ORIGIN}/cart`], observed: 'The console shows a TypeError when the page loads.', evidence: { consoleErrors: ['TypeError: x is undefined'], failedRequests: [] } };
+  const exploreWorld = (fileBug = 'auto') => { const w = world({ autonomy: { actions: { fileBug } }, explore: {} }); w.tests = [OK]; w.explore.findings = [FINDING]; return w; };
+  const runExplore = (w, over = {}) => w.run({ kind: 'explore', runFlags: [], ...over });
+  const proposalsOf = (w, runId) => { const d = path.join(w.ledgerDir, 'proposals', require('../../scripts/ledger/lib/ledger').stemOf(runId)); try { return fs.readdirSync(d).filter((x) => x.endsWith('.json')).map((x) => ({ ...JSON.parse(fs.readFileSync(path.join(d, x), 'utf8')), n: path.basename(x, '.json') })); } catch { return []; } };
+  const approveBug = (w, runId, p) => inProcess(approve.main, [runId, p.n, '--config', w.config, '--cwd', w.repo, '--confirm', p.inputHash.slice(0, 12)], { env: { CLAUDE_PROJECT_DIR: w.repo, USER: 'dana', [w.mock.tokenEnv]: w.mock.token, QA_TRACKER_BASE_URL: w.mock.baseUrl }, cwd: w.repo, deps: { stdin: { isTTY: true }, fetch: w.mock.fetch, now: () => w.clock } });
+
+  test('at fileBug=auto a finding is still only a proposal; a person approves it and the bug is filed once; next week\'s run finds it again and filing it a second time is refused', async () => {
+    const w = exploreWorld('auto');
+    const r = await runExplore(w);
+    assert.equal(r.code, EXIT.FAILED, JSON.stringify(r.data)); // something was found, and a person should look
+    assert.equal(w.exploreCalls.length, 1);
+    assert.equal(w.writes().length, 0, 'zero write calls to the tracker: a finding is never filed by the run');
+    assert.equal(w.mock.createdItems().length, 0);
+    assert.equal(w.proxies.length, 1);
+    assert.equal(w.proxyClosed, 1, 'the proxy is closed when the run is over');
+    const session = w.exploreCalls[0];
+    for (const k of [w.mock.tokenEnv, 'QA_SLACK_WEBHOOK']) assert.equal(session.env[k], undefined, `the model session never sees ${k}`);
+    assert.ok(path.resolve(session.cwd).indexOf(path.resolve(w.repo)) !== 0, 'and runs outside the project');
+    assert.equal(w.claudeCalls.length, 0, 'an exploratory run starts one model session, not a second one to write the bug');
+
+    const proposals = proposalsOf(w, r.data.runId);
+    assert.equal(proposals.length, 1);
+    const [p] = proposals;
+    assert.equal(p.origin, 'exploratory');
+    assert.equal(p.status, 'pending');
+    assert.match(p.input.title, /^\[exploratory\] /);
+    assert.ok(p.input.body.endsWith(`qa-harness-fingerprint: ${p.token}`), 'the marker was added by code');
+    assert.deepEqual(w.audit('gate.allow').filter((e) => /fileBug/.test(e.action)), [], 'no allowance was ever recorded: nothing was auto-filed');
+
+    const a = await approveBug(w, r.data.runId, p);
+    assert.equal(a.code, 0, a.stdout + a.stderr);
+    assert.equal(w.mock.createdItems().length, 1, 'filed once, by the person');
+    assert.equal(w.audit('approval').length, 1);
+
+    w.clock += 7 * 24 * 60 * 60 * 1000;
+    const again = await runExplore(w);
+    assert.equal(again.code, EXIT.FAILED, JSON.stringify(again.data));
+    const [q] = proposalsOf(w, again.data.runId);
+    assert.ok(q, 'the same finding is proposed again: the run does not look in the tracker');
+    const b = await approveBug(w, again.data.runId, q);
+    assert.equal(b.code, 1);
+    assert.match(b.stdout, /STALE/, 'but approving it finds the bug already filed and refuses');
+    assert.equal(w.mock.createdItems().length, 1, 'still one bug');
+  });
+
+  test('a request the browser made to another host is itself a finding, proposed like any other', async () => {
+    const w = exploreWorld('propose');
+    w.explore.findings = [];
+    w.denied.push({ target: 'tracker.evil.example:443' });
+    const r = await runExplore(w);
+    assert.equal(r.code, EXIT.FAILED, JSON.stringify(r.data));
+    const [p] = proposalsOf(w, r.data.runId);
+    assert.ok(p, 'one proposal');
+    assert.match(p.input.title, /^\[exploratory\] /);
+    assert.match(p.input.body, /tracker\.evil\.example:443/);
+    assert.equal(w.writes().length, 0);
+  });
+
+  test('a hook log that does not agree with the session is a failed run: the findings are thrown away, nothing is proposed, nothing is written', async () => {
+    for (const [why, over] of [['the hook saw fewer calls than the session made', { guardPre: 1 }], ['no response ever showed a page on the test environment', { guardPages: 0 }], ['the session made no tool calls at all', { tools: 0 }]]) {
+      const w = exploreWorld('auto');
+      Object.assign(w.explore, over);
+      const r = await runExplore(w);
+      assert.equal(r.code, EXIT.HARNESS, `${why}: ${JSON.stringify(r.data)}`);
+      assert.deepEqual(proposalsOf(w, r.data.runId), [], why);
+      assert.equal(w.writes().length, 0, why);
+      assert.equal(w.proxyClosed, w.proxies.length, `${why}: the proxy is closed`);
+    }
+  });
+
+  test('at fileBug=off the run still explores and reports, but proposes and writes nothing; a halted project is not explored at all', async () => {
+    const off = exploreWorld('off');
+    const r = await runExplore(off);
+    assert.equal(r.code, EXIT.FAILED, JSON.stringify(r.data)); // it found something
+    assert.equal(off.exploreCalls.length, 1);
+    assert.deepEqual(proposalsOf(off, r.data.runId), [], 'off stays off: nothing to approve');
+    assert.equal(off.writes().length, 0);
+    const found = JSON.parse(fs.readFileSync(path.join(off.repo, 'qa-results', 'explore', r.data.runId, 'findings.json'), 'utf8'));
+    assert.equal(JSON.stringify(found).includes('Cart page throws on load'), true, 'the finding is in the report the CI job uploads');
+
+    const halted = exploreWorld('auto');
+    fs.writeFileSync(path.join(halted.repo, '.qa-halt'), '');
+    const h = await runExplore(halted);
+    assert.equal(h.code, EXIT.HALTED, JSON.stringify(h.data));
+    assert.equal((halted.exploreCalls || []).length, 0);
+    assert.equal(halted.proxies.length, 0);
   });
 });
