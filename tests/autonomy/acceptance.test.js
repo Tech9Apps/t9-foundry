@@ -24,12 +24,17 @@ const made = [];
 const tmp = () => { const d = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'qa-accept-')); made.push(d); return d; };
 after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
 // git as a clean machine would run it: no developer's global config (a signing key, a hooks path, another default branch), no system config, an author of its own
-const GITCFG = path.join(tmp(), 'gitconfig');
+const GITCFG = path.join(tmp(), '.gitconfig');
 fs.writeFileSync(GITCFG, '[user]\n\tname = T\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n');
 const GITENV = { PATH: process.env.PATH, HOME: path.dirname(GITCFG), GIT_CONFIG_GLOBAL: GITCFG, GIT_CONFIG_NOSYSTEM: '1' };
 // publish-heal.js builds its own git environment from process.env, so the isolation has to be there too (this file runs in a process of its own)
 Object.assign(process.env, { HOME: GITENV.HOME, GIT_CONFIG_NOSYSTEM: '1' });
 delete process.env.XDG_CONFIG_HOME;
+// scripts that strip every GIT_* variable (apply.js does, on purpose) still find an author through HOME: a CI runner cannot guess one the way a laptop can
+test('the test machine gives git an author through HOME alone, as a runner with no global identity would otherwise fail every commit', () => {
+  const bare = { PATH: process.env.PATH, HOME: process.env.HOME };
+  assert.equal(execFileSync('git', ['config', '--global', 'user.email'], { env: bare, encoding: 'utf8' }).trim(), 't@example.com');
+});
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env: GITENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const base = (n) => path.basename(n);
 
