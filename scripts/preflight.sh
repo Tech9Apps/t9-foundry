@@ -142,6 +142,34 @@ if [ "$(jq -r 'has("autonomy")' "$CFG")" = "true" ]; then
   fi
 fi
 
+# ── Quarantine and exploratory testing: each is on only because its block exists ──────────────────────────────────────────────────────────────────────────
+# A block that does not validate would otherwise be found by the run itself (the launcher refuses an explore block before it starts anything; the policy refuses a quarantine block),
+# so the engineer finds out at the first scheduled run. The same validators the run uses are called here (docs/phase-5-design.md). Both blocks are optional.
+for BLOCK in explore quarantine; do
+  if [ "$BLOCK" = "explore" ]; then PRESENT=$(jq -r 'has("explore")' "$CFG"); else PRESENT=$(jq -r '(.triage // {}) | if type == "object" then has("quarantine") else false end' "$CFG"); fi
+  [ "$PRESENT" = "true" ] || continue
+  if [ "$BLOCK" = "explore" ]; then VALIDATOR="$REPO_ROOT/scripts/explore/config.js"; else VALIDATOR="$REPO_ROOT/scripts/quarantine/config.js"; fi
+  if ! command -v node >/dev/null 2>&1 || [ ! -f "$VALIDATOR" ]; then
+    warn "$BLOCK block not validated (node or $VALIDATOR not found)" "install Node >= 22 so the block is checked before a run"
+  elif BLOCK_OUT=$(node -e '
+    const { validate } = require(process.argv[1]);
+    const cfg = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
+    try {
+      if (process.argv[3] === "explore") {
+        const c = validate(cfg.explore, "qa-config.json");
+        console.log("exploratory testing: on, mode " + c.mode + ", " + c.maxSteps + " steps, server " + c.server + "@" + c.serverVersion);
+      } else {
+        const c = validate((cfg.triage || {}).quarantine, "qa-config.json");
+        console.log("quarantine policy: on, flips of " + c.minRate + " over " + c.minRuns + " runs, at most " + c.maxTests + " tests");
+      }
+    } catch (e) { console.error(e.message); process.exit(1); }
+  ' "$VALIDATOR" "$CFG" "$BLOCK" 2>&1); then
+    ok "$BLOCK_OUT"
+  else
+    fail "$BLOCK_OUT" "fix the $BLOCK block in qa-config.json (docs/autonomy.md), or remove it to turn the part off"
+  fi
+done
+
 # ── Autonomous runs: the gate is wired, and the ledger can be written ─────────
 # An unattended run is only as safe as the hooks that load in its sessions. The hooks are wired in .claude/settings.json; a copy of the harness with a hook taken out of it,
 # or a hook file missing, would run with nothing between a model and the tracker. Only an autonomous run needs this: an interactive session keeps its prompts.

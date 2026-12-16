@@ -227,6 +227,12 @@ bash scripts/run-autonomous.sh nightly --dry-run     # try it: every auto behave
 `/setup-ci` installs the workflows (`templates/ci/`). `.qa-halt`, `QA_KILL=1` or the `QA_HALT` repository variable stop everything, including a run in flight.
 It is verified against mocks only: read [`docs/autonomy.md`](docs/autonomy.md), including "Before you turn anything to `auto`", first.
 
+Three more parts build on it, each off until the project turns it on:
+
+- **Quarantine** sets a flaky test aside by a pull request that edits `qa-quarantine.json` (a `triage.quarantine` block turns the policy on; the `quarantine` action's tier says whether it is proposed or built for you). A quarantined failure leaves the totals and files no bug.
+- **Change-driven coverage** (`scripts/coverage/impact.js`, run by `qa-on-pr.yml`) lists the changed modules no test is statically seen to reach. A heuristic, read-only, and it never fails a run.
+- **Exploratory testing** (`bash scripts/run-autonomous.sh explore`, an `explore` block, weekly via `qa-explore.yml`) lets a model with a browser that can reach only your test environment report what looks broken. Its findings are **always proposals**, whatever `fileBug` says.
+
 ---
 
 ## Troubleshooting
@@ -301,6 +307,9 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
 │   ├── ledger/                 # Run ledger: idempotency, locks, budgets (docs/ledger.md)
 │   ├── report.js               # Summary of one run, from the ledger (docs/ledger.md)
 │   ├── autonomy/               # Autonomous mode: tiers, gate library, launcher, proposals, publish-heal (docs/autonomy.md)
+│   ├── quarantine/             # Flaky-test policy, the list file, apply and evaluate (docs/autonomy.md)
+│   ├── coverage/               # Change-driven coverage report (docs/autonomy.md)
+│   ├── explore/                # Exploratory testing: origin-lock proxy, generated configs, session, findings (docs/autonomy.md)
 │   ├── run-autonomous.sh       # Start an unattended run (docs/autonomy.md)
 │   └── lib/                    # Helpers shared by the scripts
 ├── projects/                    # Saved team config profiles (/switch-project, /save-project)
@@ -318,7 +327,7 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
     ├── evidence-capture-design.md # Carrying a failing test's page snapshot into triage: design and what changed
     ├── resume-guard-design.md  # Proposed: a retry after an unknown outcome waits out a lagging listing
     ├── phase-4-design.md       # Autonomy tiers, tier-gate hook, kill switch, launcher, CI triggers: design and what changed
-    ├── phase-5-design.md       # Quarantine, change-driven coverage, exploratory testing: design (planned, not built)
+    ├── phase-5-design.md       # Quarantine, change-driven coverage, exploratory testing: design and what changed
     └── model-routing-design.md # Proposed: choosing a model per stage to spend fewer tokens
 ```
 

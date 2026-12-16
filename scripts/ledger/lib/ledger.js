@@ -44,7 +44,7 @@ const NOFOLLOW = fs.constants.O_NOFOLLOW || 0; // not on Windows; there it is si
 // which a test holds to this table) is the whole truth about what a record can contain.
 const TYPES = {
   'run.start': { framework: 'string?', source: 'string?', ticket: 'string?', pid: 'number', host: 'string', config: 'object?' },
-  'test.result': { spec: 'string', name: 'string', status: 'string', phase: 'string', durationMs: 'number?', flaky: 'boolean?' },
+  'test.result': { spec: 'string', name: 'string', status: 'string', phase: 'string', durationMs: 'number?', flaky: 'boolean?', quarantined: 'boolean?' },
   // test, rule, item and itemFrom are what a run summary needs to say which test, why, and which tracker item (found by the tracker, or by this ledger) the plan found
   verdict: { token: 'string', class: 'string', confidence: 'number', action: 'string', step: 'string?', test: 'string?', rule: 'string?', item: 'string?', itemFrom: 'string?' },
   'action.claimed': { key: 'string', step: 'string', target: 'string?' },
@@ -53,6 +53,12 @@ const TYPES = {
   'heal.begin': { branch: 'string', baseSha: 'string', tokens: 'array?' },
   // commit and root are what publish-heal.js holds a kept branch to: the tip heal.js left it at, and the repository (its real top-level path) it was made in
   'heal.end': { branch: 'string', outcome: ['kept', 'reverted', 'interrupted'], commit: 'string?', root: 'string?' },
+  // Phase 5 (docs/phase-5-design.md, "Part 1"). test.verdict is what triage decided about ONE test in this run, so the quarantine policy can set aside runs that failed for
+  // environment reasons; it is written beside `verdict` (which is keyed by failure token, not by test). quarantine.proposed is the policy's change with the numbers that justified
+  // it; quarantine.end mirrors heal.end for a quarantine branch (slice 3 writes it, and publish-heal.js will hold a branch to it).
+  'test.verdict': { spec: 'string', name: 'string', class: 'string' },
+  'quarantine.proposed': { change: ['add', 'lift', 'resurface'], spec: 'string', name: 'string', runs: 'number', flips: 'number', rate: 'number', window: 'number' },
+  'quarantine.end': { branch: 'string', outcome: ['kept', 'reverted', 'interrupted'], commit: 'string?', root: 'string?' },
   budget: { wallClockMs: 'number?', turns: 'number?', costUsd: 'number?', exceeded: 'string?' },
   warning: { message: 'string' },
   'run.end': { exit: 'number', complete: 'boolean', counts: 'object?' },
@@ -63,7 +69,7 @@ const TYPES = {
   halt: { source: ['env', 'file'], action: 'string?', program: 'string?' },
   // Phase 4, proposals (scripts/autonomy/propose.js and approve.js), in audit.jsonl. approve.js believes these records, not the proposal files: a file with no
   // matching `proposal` record is forged, and the hashes bind the input, the key and the operation to what propose.js wrote. They hold hashes, never the drafted text.
-  proposal: { n: 'number', op: ['create-bug', 'comment'], key: 'string', planHash: 'string', inputHash: 'string?', expiresAt: 'string' },
+  proposal: { n: 'number', op: ['create-bug', 'comment', 'quarantine'], key: 'string', planHash: 'string', inputHash: 'string?', expiresAt: 'string' },
   approval: { n: 'number', decision: ['approved', 'rejected', 'expired'], key: 'string', inputHash: 'string?', by: 'string?' },
 };
 const ENVELOPE = { v: [VERSION], ts: 'string', runId: 'string', type: Object.keys(TYPES), truncated: 'boolean?' };

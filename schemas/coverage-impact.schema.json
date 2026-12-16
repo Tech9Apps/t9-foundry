@@ -1,0 +1,63 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "coverage-impact.schema.json",
+  "title": "Change-driven coverage report",
+  "description": "What scripts/coverage/impact.js writes (coverage-impact.json): the source files a diff changed, the modules they belong to, the test files that statically reference each module, and the gaps. A STATIC HEURISTIC, not coverage measurement: a finding means no static reference was found.",
+  "type": "object",
+  "required": ["v", "heuristic", "base", "head", "mergeBase", "sourceDirs", "changed", "modules", "findings", "notes", "truncated"],
+  "additionalProperties": false,
+  "properties": {
+    "v": { "const": 1 },
+    "heuristic": { "const": "static", "description": "always \"static\": the report reads text and runs nothing" },
+    "base": { "type": "string", "description": "the ref the change is against, as given" },
+    "head": { "type": "string", "description": "the ref the change is at, as given" },
+    "mergeBase": { "type": "string", "pattern": "^[0-9a-f]{40,64}$", "description": "the commit the diff starts from: the merge base of base and head" },
+    "sourceDirs": { "type": ["array", "null"], "items": { "type": "string" }, "description": "the source folders (repository-relative) the config named, or null when every non-test code file counts" },
+    "changed": {
+      "type": "array",
+      "items": { "type": "object", "required": ["file", "module"], "additionalProperties": false, "properties": { "file": { "type": "string" }, "module": { "type": "string" } } }
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["module", "files", "tests", "new"],
+        "additionalProperties": false,
+        "properties": {
+          "module": { "type": "string" },
+          "files": { "type": "array", "items": { "type": "string" } },
+          "tests": {
+            "type": "array",
+            "items": { "type": "object", "required": ["file", "via"], "additionalProperties": false, "properties": { "file": { "type": "string" }, "via": { "enum": ["import", "barrel", "name"], "description": "import = the test imports or requires a file of the module; barrel = it imports a file that re-exports one (export ... from, up to 3 levels); name = file-name and path matching (other languages)" } } }
+          },
+          "new": { "type": "boolean", "description": "true when no file of the module existed at the merge base" }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "module", "evidence"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "enum": ["uncovered", "new-untested", "stale"] },
+          "module": { "type": "string" },
+          "evidence": { "type": "string", "description": "what was looked for and not found; never says \"not tested\"" },
+          "tests": { "type": "array", "items": { "type": "string" }, "description": "stale only: the referencing test files that did not change in this diff" },
+          "added": { "type": "array", "items": { "type": "string" }, "description": "stale only: exported names or routes the module gained (cut to 20)" },
+          "removed": { "type": "array", "items": { "type": "string" }, "description": "stale only: exported names or routes the module lost (cut to 20)" }
+        }
+      }
+    },
+    "notes": { "type": "array", "items": { "type": "string" }, "description": "what a reader must know: the heuristic's limits, files not read, imports not resolved" },
+    "truncated": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "changed": { "type": "integer", "description": "how many changed source files there were, when only the first were analysed" },
+        "tests": { "type": "integer", "description": "how many test files there were, when only the first were read" }
+      }
+    }
+  }
+}

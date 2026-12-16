@@ -196,6 +196,58 @@ go_config() {
   [[ ! "$output" =~ "autonomy" ]]
 }
 
+# ---- Phase 5: the blocks that turn quarantine and exploration on are checked before a run, not during one ----
+
+@test "an explore block that is valid passes, and preflight says the stage is on and how it will run" {
+  jq '.explore = {"maxSteps":25}' "$(go_config)" > "$TEST_TMP/ex.json"
+  run bash "$PREFLIGHT" --skip-network --config "$TEST_TMP/ex.json"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "exploratory testing: on, mode observe, 25 steps" ]]
+}
+
+@test "NO-GO for an explore block with an unknown key, interact without disposableData, a relative storage state or a version that is not exact" {
+  for block in '{"colour":1}' '{"mode":"interact"}' '{"storageStatePath":"state.json"}' '{"serverVersion":"latest"}' '"yes"'; do
+    jq --argjson b "$block" '.explore = $b' "$(go_config)" > "$TEST_TMP/bad.json"
+    run bash "$PREFLIGHT" --skip-network --config "$TEST_TMP/bad.json"
+    echo "$block -> $status: $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "explore" ]]
+    [[ "$output" =~ "NO-GO" ]]
+  done
+}
+
+@test "a triage.quarantine block that is valid passes, and preflight says the policy is on with its numbers" {
+  jq '.triage.quarantine = {"maxTests":5}' "$(go_config)" > "$TEST_TMP/q.json"
+  run bash "$PREFLIGHT" --skip-network --config "$TEST_TMP/q.json"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "quarantine policy: on, flips of 0.3 over 20 runs, at most 5 tests" ]]
+}
+
+@test "NO-GO for a quarantine block with an unknown key, a rate above 1, or a list file outside the repository" {
+  for block in '{"colour":1}' '{"minRate":2}' '{"file":"../list.json"}' '{"maxTests":0}'; do
+    jq --argjson b "$block" '.triage.quarantine = $b' "$(go_config)" > "$TEST_TMP/bad.json"
+    run bash "$PREFLIGHT" --skip-network --config "$TEST_TMP/bad.json"
+    echo "$block -> $status: $output"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "quarantine" ]]
+    [[ "$output" =~ "NO-GO" ]]
+  done
+}
+
+@test "a triage that is not an object does not make the quarantine check fail silently with a jq error" {
+  jq '.triage = "x"' "$(go_config)" > "$TEST_TMP/t.json"
+  run bash "$PREFLIGHT" --skip-network --config "$TEST_TMP/t.json"
+  echo "$status: $output"
+  [[ ! "$output" =~ "jq:" ]]
+}
+
+@test "a config with neither block says nothing about them: both are optional" {
+  run bash "$PREFLIGHT" --skip-network --config "$(go_config)"
+  [ "$status" -eq 0 ]
+  [[ ! "$output" =~ "exploratory" ]]
+  [[ ! "$output" =~ "quarantine" ]]
+}
+
 # ---- Phase 4: an unattended run needs the gate wired and a ledger it can write ----
 
 # A copy of the harness (scripts, hooks, settings) that a test may break, so the real one is never touched.

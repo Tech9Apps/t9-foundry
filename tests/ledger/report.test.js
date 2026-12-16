@@ -808,6 +808,18 @@ describe('review of slice 5: what the first review found', () => {
     assert.doesNotMatch(r.stdout, /- Nothing:/);
   });
 
+  test('an exploratory run (run.start framework "explore") has no tests to count: it explored, and reads as passed or as an error like any other run, never as "ran no tests"', () => {
+    const X = E('run.start', { pid: 1, host: 'h', framework: 'explore' });
+    const ended = sum([X, E('run.end', { exit: 0, complete: true }, 10)]);
+    assert.equal(ended.outcome, 'explored the test environment');
+    assert.equal(ended.green, true, 'findings are proposals, not a failed run: a clean Slack channel is right');
+    assert.match(renderMarkdown(ended), /^## QA run r1: explored the test environment\n/);
+    assert.equal(sum([X, E('run.end', { exit: 2, complete: false }, 10)]).outcome, 'ended with an error (exit 2)');
+    assert.equal(sum([X, E('run.end', { exit: 2, complete: false }, 10)]).green, false);
+    assert.equal(sum([X, E('budget', { wallClockMs: 1, exceeded: 'x' }), E('run.end', { exit: 5, complete: false }, 10)]).outcome, 'stopped by its budget (partial)');
+    assert.equal(sum([START, END(10, { counts: { total: 0, passed: 0, failed: 0 } })]).outcome, 'ran no tests', 'a test run that ran nothing still says so');
+  });
+
   test('a record with problems is never green, so --slack-only-failures does not stay quiet about it', () => {
     const ok = [START, END(10, { counts: { total: 1, passed: 1, failed: 0, skipped: 0 } })];
     assert.equal(sum(ok).green, true);

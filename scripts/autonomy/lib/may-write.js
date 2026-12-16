@@ -26,7 +26,8 @@ function writeGuard({ env = process.env, configPath, tierFlags = {}, dryRun = fa
   for (const [action, tier] of Object.entries(tierFlags)) flags[action] = Object.hasOwn(flags, action) ? stricter(flags[action], tier) : tier;
   const tiers = resolve({ config, tierFlags: flags, dryRun: dryRun === true || dryRunOn(env.QA_DRY_RUN) });
 
-  function check(actions) {
+  // `approved`: a person approved a proposal for this very action (approve.js), which is the authority a `propose` tier waits for. It never reaches `off`, the kill switch or the inline boundary.
+  function check(actions, { approved = false } = {}) {
     const halted = haltSource({ env, configFile: file, projectDir: env.CLAUDE_PROJECT_DIR || '', cwd });
     if (halted) return { ok: false, code: 'HALTED', source: halted.source, reason: `the kill switch is on (${halted.where}): autonomous writes are stopped` };
     const mode = env.QA_CONTEXT_MODE || 'config';
@@ -36,7 +37,7 @@ function writeGuard({ env = process.env, configPath, tierFlags = {}, dryRun = fa
         : `QA_CONTEXT_MODE=${JSON.stringify(mode)} is not a mode the harness knows` };
     }
     const tier = strictest(actions.map((a) => tiers.actions[a].effective));
-    if (tier !== 'auto') return { ok: false, code: `TIER_${tier.toUpperCase()}`, tier, reason: `the tier is ${tier}, and only auto writes` };
+    if (tier !== 'auto' && !(approved && tier === 'propose')) return { ok: false, code: `TIER_${tier.toUpperCase()}`, tier, reason: `the tier is ${tier}, and only auto writes` };
     return { ok: true, tier };
   }
   // flags and dryRun are what a launcher hands on to the scripts it starts (QA_TIERS, QA_DRY_RUN), so they resolve to the same tiers it did

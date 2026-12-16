@@ -5,6 +5,7 @@
 // bad one fails with a message that names the key instead of surfacing as odd behavior later.
 const { findConfig } = require('../../tracker/lib/connect');
 const { usage, readJson } = require('../../lib/cli');
+const quarantine = require('../../quarantine/config');
 
 // The raw formats scripts/results/normalize.js produces (a test checks this list against it and against qa-config.schema.json).
 const FORMATS = ['junit', 'tap', 'playwright-json', 'jest-json'];
@@ -39,7 +40,7 @@ function validate(triage, where) {
   if (t === null || typeof t !== 'object' || Array.isArray(t)) throw usage(`${where}: "triage" must be an object`);
   const sh = t.selfHeal === undefined ? {} : t.selfHeal;
   if (typeof sh !== 'object' || sh === null || Array.isArray(sh)) throw usage(`${where}: "triage.selfHeal" must be an object`);
-  const known = { triage: ['reruns', 'confidenceThreshold', 'trustedFormats', 'attachSnapshot', 'selfHeal'], selfHeal: ['enabled', 'paths', 'maxFiles', 'maxLines', 'branchPrefix', 'maxAttemptsPerFingerprint', 'attemptWindowDays'] };
+  const known = { triage: ['reruns', 'confidenceThreshold', 'trustedFormats', 'attachSnapshot', 'selfHeal', 'quarantine'], selfHeal: ['enabled', 'paths', 'maxFiles', 'maxLines', 'branchPrefix', 'maxAttemptsPerFingerprint', 'attemptWindowDays'] };
   for (const k of Object.keys(t)) if (!known.triage.includes(k)) throw usage(`${where}: unknown key "triage.${k}" (known: ${known.triage.join(', ')})`);
   for (const k of Object.keys(sh)) if (!known.selfHeal.includes(k)) throw usage(`${where}: unknown key "triage.selfHeal.${k}" (known: ${known.selfHeal.join(', ')})`);
   if (t.reruns !== undefined && !isInt(t.reruns, ...LIMITS.reruns)) throw usage(`${where}: "triage.reruns" must be a whole number from ${LIMITS.reruns[0]} to ${LIMITS.reruns[1]}`);
@@ -54,7 +55,8 @@ function validate(triage, where) {
     if (sh[k] !== undefined && !isInt(sh[k], ...LIMITS[k])) throw usage(`${where}: "triage.selfHeal.${k}" must be a whole number from ${LIMITS[k][0]} to ${LIMITS[k][1]}`);
   }
   if (sh.branchPrefix !== undefined && !(typeof sh.branchPrefix === 'string' && /^qa\/[A-Za-z0-9._-]*$/.test(sh.branchPrefix))) throw usage(`${where}: "triage.selfHeal.branchPrefix" must start with "qa/" and use only letters, digits, . _ -`);
-  return { reruns: t.reruns, confidenceThreshold: t.confidenceThreshold, trustedFormats: t.trustedFormats, attachSnapshot: t.attachSnapshot, selfHeal: { ...sh } };
+  const q = quarantine.validate(t.quarantine, where); // null when absent: the policy does not run (docs/phase-5-design.md, decision 5)
+  return { reruns: t.reruns, confidenceThreshold: t.confidenceThreshold, trustedFormats: t.trustedFormats, attachSnapshot: t.attachSnapshot, selfHeal: { ...sh }, ...(q ? { quarantine: q } : {}) };
 }
 
 // Reads qa-config.json (explicit path, else the usual discovery) and returns the validated triage block merged over the
@@ -88,6 +90,7 @@ function triageConfig({ configPath, env = process.env } = {}) {
     // which values were set explicitly (a flag may only override what is documented as overridable)
     explicit: { reruns: v.reruns !== undefined, confidenceThreshold: v.confidenceThreshold !== undefined, trustedFormats: v.trustedFormats !== undefined },
     explicitSelfHeal: v.selfHeal.enabled !== undefined,
+    quarantine: v.quarantine || null,
   };
 }
 

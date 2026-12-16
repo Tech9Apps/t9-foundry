@@ -8,6 +8,7 @@
 //                               [--test-dir D] [--config-file F] [--spec S]... [--headed]
 //                               [--out qa-results] [--cwd D] [--config qa-config.json]
 //                               [--timeout-ms N] [--quiet] [--allow-all-skipped] [--dry-run]
+//                               [--run-kind pr|nightly|ticket] [--quarantine-base REF]
 //
 //   --framework / --test-dir / --config-file default to testFramework.* in qa-config.json
 //   --out       the report goes to <out>/raw (cleared first, so a stale report can never pass for this run);
@@ -15,6 +16,9 @@
 //   --quiet     discard the runner's own console output (it goes to stderr otherwise)
 //   --allow-all-skipped   a run in which every test was skipped is exit 3 (nothing was verified); pass this if that is intended
 //   --dry-run   print the command and the report location; run nothing
+//   --run-kind / --quarantine-base   with a `triage.quarantine` block in qa-config.json: a pull request run (--run-kind pr) reads the quarantine list from the base ref
+//               (--quarantine-base), never from its own working tree. Tests on the list are marked `quarantined: true`, and their failures are left out of the run's
+//               failed count and exit code (docs/phase-5-design.md). A list that cannot be read quarantines nothing: the strict direction.
 //
 // The runner's own output goes to stderr; stdout is ONE JSON document:
 //   { ok, exitCode, command, durationMs, resultPath, data?: <run result>, warnings?, error? }
@@ -28,6 +32,10 @@ const { plan, SUPPORTED } = require('./frameworks');
 const { normalizePath } = require('./normalize');
 const { keepSnapshots } = require('./lib/evidence');
 const { findConfig } = require('../tracker/lib/connect');
+const quarantineConfig = require('../quarantine/config');
+const { runKindArg } = quarantineConfig;
+const { loadList, validRef } = require('../quarantine/load');
+const { markQuarantined, quarantinedSummary } = require('../quarantine/mark');
 const { usage, readJson, parseFlags, jsonPrinter } = require('../lib/cli');
 
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
@@ -46,6 +54,12 @@ function refuseLeadingDash(name, v) {
 }
 const runnerArg = (v, flag) => refuseLeadingDash(flag, v);
 
+// a git ref the quarantine list is read from: a plain name, so it can never be read by git as an option
+function refArg(v, flag) {
+  if (!validRef(v)) throw usage(`${flag} "${String(v).slice(0, 40)}" is not a plain git ref name`);
+  return v;
+}
+
 const FLAGS = {
   '--framework': { key: 'framework' },
   '--test-dir': { key: 'testDir', parse: runnerArg },
@@ -59,6 +73,8 @@ const FLAGS = {
   '--quiet': { key: 'quiet', set: true },
   '--allow-all-skipped': { key: 'allowAllSkipped', set: true },
   '--dry-run': { key: 'dryRun', set: true },
+  '--run-kind': { key: 'runKind', parse: runKindArg },
+  '--quarantine-base': { key: 'quarantineBase', parse: refArg },
 };
 
 function parseArgs(argv) {
@@ -67,11 +83,12 @@ function parseArgs(argv) {
   return opts;
 }
 
-function fromConfig(opts, env) {
+function configDoc(opts, env) {
   const file = findConfig(opts.config, env);
   if (!file) return {};
-  return (readJson(file, { fail: usage }) || {}).testFramework || {}; // a config that is literally `null` has no testFramework: "no framework" follows
+  return readJson(file, { fail: usage }) || {}; // a config that is literally `null` has no testFramework: "no framework" follows
 }
+const fromConfig = (doc) => doc.testFramework || {};
 
 // The runs in flight. A caller that is itself interrupted (self-heal reverting on SIGTERM) must stop them: a runner left going keeps writing into the
 // project after the caller has put everything back.
@@ -136,6 +153,27 @@ function runChild({ spawn, command, args, env, cwd, timeoutMs, quiet }) {
   });
 }
 
+// Mark the tests on the quarantine list and take their failures out of the totals (docs/phase-5-design.md, "How the run honours the list"). Changes `data` in place:
+// tests[].quarantined, totals.failed (only the failures that count), totals.quarantined (the failures set aside) and data.quarantine (the summary). Returns warnings:
+// a list that cannot be read honours nothing, and says so.
+function applyQuarantine({ data, doc, opts, cwd }) {
+  let config;
+  try { config = quarantineConfig.validate((doc.triage || {}).quarantine, 'qa-config.json triage.quarantine'); } catch (e) { return [`the quarantine settings are not valid (${e.message}); nothing was quarantined`]; }
+  if (!config) return [];
+  let list;
+  try {
+    list = loadList({ config, kind: opts.runKind, root: path.resolve(cwd), base: opts.quarantineBase });
+  } catch (e) {
+    return [`the quarantine list could not be read (${e.message}); nothing was quarantined, so every failure counts`];
+  }
+  if (!list.entries.length) return [];
+  data.tests = markQuarantined(data.tests, list.entries, { root: path.resolve(cwd) });
+  const q = quarantinedSummary(data.tests);
+  data.totals = { ...data.totals, failed: data.totals.failed - q.failed, ...(q.failed ? { quarantined: q.failed } : {}) };
+  data.quarantine = { source: list.source, ...q };
+  return [];
+}
+
 async function main({ argv = process.argv.slice(2), env = process.env, stdout = process.stdout, stderr = process.stderr, spawn = childProcess.spawn, now = Date.now } = {}) {
   const out = jsonPrinter(stdout);
   try {
@@ -144,7 +182,8 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
       return argv.length ? 0 : 2;
     }
     const opts = parseArgs(argv);
-    const cfg = fromConfig(opts, env);
+    const doc0 = configDoc(opts, env);
+    const cfg = fromConfig(doc0);
     refuseLeadingDash('testFramework.testDir', cfg.testDir);
     refuseLeadingDash('testFramework.configPath', cfg.configPath);
     const framework = opts.framework || cfg.type;
@@ -215,14 +254,28 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
       return noReport(`every one of the ${data.totals.total} test(s) was skipped, so nothing was verified — that is not a pass (pass --allow-all-skipped if it is intended)`, { exitCode: run.code });
     }
 
+    // what the RUNNER reported, before the quarantine list is applied: its exit code is judged against this (a runner that fails because quarantined tests failed is not contradicting its report)
+    const reportedFailures = data.totals.failed > 0;
+    const quarantineNotes = applyQuarantine({ data, doc: doc0, opts, cwd: opts.cwd || process.cwd() });
     const failed = data.totals.failed > 0;
-    if (run.code !== 0 && !failed) warnings.push(`the runner exited ${run.code} but its report shows no failures — it may have crashed after writing a partial report`);
-    if (run.code === 0 && failed) warnings.push('the runner exited 0 but its report shows failures');
-    const doc = { ok: run.code === 0 && !failed, exitCode: run.code, ...base, data, ...(warnings.length ? { warnings } : {}) };
+    // the list is applied, so "nothing was verified" is judged again: a suite whose every test that ran is a quarantined failure has verified nothing
+    const verifiedPasses = data.totals.passed - (data.quarantine ? data.quarantine.passed : 0);
+    if (verifiedPasses === 0 && !failed && reportedFailures && !opts.allowAllSkipped) {
+      return noReport(`every test that ran and was not quarantined is missing: the ${data.totals.quarantined} that failed are all quarantined, so nothing was verified — that is not a pass`, { exitCode: run.code });
+    }
+    // a runner that fails BECAUSE tests failed exits 1: only that excuses a non-zero exit when every reported failure is quarantined. A kill (137), a signal or any other code
+    // is a runner that did not finish, whatever its partial report says.
+    const onlyQuarantined = reportedFailures && !failed;
+    if (onlyQuarantined && run.code !== 0 && run.code !== 1) warnings.push(`the runner exited ${run.code === null ? `on ${run.signal}` : run.code}, not the 1 that failing tests give, and every failure in its report is quarantined — it may have crashed after writing a partial report`);
+    if (run.code !== 0 && !reportedFailures) warnings.push(`the runner exited ${run.code} but its report shows no failures — it may have crashed after writing a partial report`);
+    if (run.code === 0 && reportedFailures) warnings.push('the runner exited 0 but its report shows failures');
+    const ok = !failed && (run.code === 0 || (onlyQuarantined && run.code === 1));
+    // a list that could not be read is said, but it never turns a passing run into an untrustworthy one (the warning rule below is for a runner whose output contradicts itself)
+    const doc = { ok, exitCode: run.code, ...base, data, ...(warnings.length || quarantineNotes.length ? { warnings: [...warnings, ...quarantineNotes] } : {}) };
     fs.writeFileSync(resultPath, `${JSON.stringify(doc, null, 2)}\n`);
     out(doc);
     if (warnings.length && !failed) return 3;
-    return failed || run.code !== 0 ? 1 : 0;
+    return failed ? 1 : 0;
   } catch (err) {
     if (err && err.isUsage) {
       stderr.write(`run.js: ${err.message}\n`);

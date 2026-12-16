@@ -375,7 +375,8 @@ describe('the decision', () => {
 
   test('--preview cannot be smuggled in as the value of any publish-heal.js flag: that is still a publish', () => {
     const { FLAGS } = require('../../scripts/autonomy/publish-heal');
-    const valued = Object.entries(FLAGS).filter(([, spec]) => !spec.set).map(([flag]) => flag);
+    // --approved is denied outright (tests/quarantine/approved.test.js), so it is not a flag that has to be shown to still publish
+    const valued = Object.entries(FLAGS).filter(([flag, spec]) => !spec.set && flag !== '--approved').map(([flag]) => flag);
     assert.ok(valued.length >= 8);
     for (const flag of valued) assert.deepEqual(shape(`node scripts/autonomy/publish-heal.js ${flag} --preview --branch qa/x`), ['healTests:publish-heal'], flag);
   });

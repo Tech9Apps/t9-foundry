@@ -180,6 +180,21 @@ when it cannot read the config or the audit log, and is switched off for every c
 `QA_AUTONOMOUS=1` still forces enforce mode, and `scripts/preflight.sh` (run first by the launcher) refuses to start if the production guard or the tier gate is not wired in
 `.claude/settings.json`. See [autonomy.md](./autonomy.md).
 
+### Exploratory runs: the origin lock
+
+An exploratory run gives a model a real browser, so it adds a third question: "can this browser reach anything but the test environment?" The answer is three layers, none of which is the production guard above and none of which replaces it
+(`QA_AUTONOMOUS=1` still forces enforce mode, and a URL that matches `prodUrlPatterns` is denied in both exploration modes):
+
+1. **The launcher's proxy is the boundary.** The browser's only route to the network is a filtering forward proxy the launcher starts (`scripts/explore/proxy.js`). It forwards to the test environment's host and port and refuses
+   everything else, including redirects and `Upgrade`, and records each refusal so the run can report it as a finding. The browser server's own `--allowed-origins` option is not relied on: its documentation says it is not a security boundary.
+2. **`hooks/explore-guard.sh`** (`PreToolUse`, from a generated `--settings` file) denies, before a tool runs, anything outside the mode's tool allowlist, a URL that is not exactly the test origin, a production match, a file-writing
+   argument, a submit or a password-looking field, and the call after `maxSteps`; it fails closed. Its `PostToolUse` half checks the page URL the browser reports and trips a wire that denies every later call.
+3. **The proof.** The hook's log of decisions must agree with the session's own count of tool calls, and at least one response must have shown a page on the test origin; otherwise the run's findings are discarded.
+
+The limits are real: the proxy cannot see inside TLS (for an `https` test environment the lock is host and port), a test hostname that resolves to production is not caught by name, and none of it has been run against a real browser. The files that
+implement it (`hooks/explore-guard.sh`, `hooks/lib/explore-guard.js`, `hooks/lib/url-guard.js`, `scripts/explore/`) and the quarantine list (`qa-quarantine.json`, `scripts/quarantine/`) are protected from a model's writes by the tier gate. See
+[autonomy.md](./autonomy.md#exploratory-testing).
+
 ---
 
 ## Configuring Production Patterns

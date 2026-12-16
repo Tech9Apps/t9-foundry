@@ -51,7 +51,7 @@ describe('the orchestrator records its run when asked', () => {
     const r = await go({}, { runResults: answerAll(result(...FAILING)) });
     assert.equal(r.code, 0);
     const ev = r.events();
-    assert.deepEqual(ev.map((e) => e.type), ['run.start', ...Array(6).fill('test.result'), 'verdict', 'budget', 'run.end']);
+    assert.deepEqual(ev.map((e) => e.type), ['run.start', ...Array(6).fill('test.result'), 'verdict', 'test.verdict', 'budget', 'run.end']);
     assert.deepEqual(ev.filter((e) => e.type === 'test.result').map((e) => [e.phase, e.name, e.status]), [
       ['main', 'DEMO-101/TC-005: x', 'failed'], ['main', 'ok', 'passed'], ['rerun-1', 'DEMO-101/TC-005: x', 'failed'], ['rerun-1', 'ok', 'passed'], ['rerun-2', 'DEMO-101/TC-005: x', 'failed'], ['rerun-2', 'ok', 'passed'],
     ]);
@@ -61,6 +61,9 @@ describe('the orchestrator records its run when asked', () => {
     assert.match(v.token, /^qafp[0-9a-f]{12}$/);
     assert.deepEqual([v.class, v.action, typeof v.confidence], ['product-bug', 'act', 'number']);
     assert.deepEqual([ev.at(-1).exit, ev.at(-1).complete], [0, true]);
+    // what triage decided about this one test, for the quarantine policy (docs/phase-5-design.md): the same spec string test.result carries
+    const tv = ev.find((e) => e.type === 'test.verdict');
+    assert.deepEqual([tv.spec, tv.name, tv.class], ['/w/tests/c5.test.js', 'DEMO-101/TC-005: x', v.class]);
   });
 
   test('a consistent failure that passes on re-run is recorded as the flip the flake rate counts', async () => {

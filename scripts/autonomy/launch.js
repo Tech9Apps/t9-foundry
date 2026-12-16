@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 
-// The entry point of an unattended run: scripts/run-autonomous.sh <ticket|nightly|pr> [id] runs this. The design is docs/phase-4-design.md, "The launcher".
+// The entry point of an unattended run: scripts/run-autonomous.sh <ticket|nightly|pr|explore> [id] runs this. The design is docs/phase-4-design.md, "The launcher".
 //
-//   node scripts/autonomy/launch.js <ticket ID | pr N | nightly> [--config P] [--tier action=tier ...] [--dry-run] [--skip-network] [-- <flags for orchestrate.js>]
+//   node scripts/autonomy/launch.js <ticket ID | pr N | nightly | explore> [--config P] [--tier action=tier ...] [--dry-run] [--skip-network] [--quarantine-base REF] [-- <flags for orchestrate.js>]
 //
 // In order, and each step only if the one before allowed it:
 //   1. the kill switch, then the project's config and ledger (an unattended run that cannot remember what it wrote cannot tell a repeat from a new write)
@@ -13,13 +13,19 @@
 //   5. ONE model session, only if a step needs words (a bug's title and body); no tools; its answer is parsed and checked (lib/headless.js)
 //   6. act.js for the steps whose tier is auto, propose.js for the ones at propose     (act before propose)
 //   7. publish-heal.js for a heal that was kept, at healTests=auto
+//   6b. the quarantine policy (nightly runs, with a `triage.quarantine` block, tier not off): scripts/quarantine/evaluate.js records what it would change and, at `propose`, writes the one proposal a
+//       person approves; at `auto` apply.js builds the qa/quarantine-<run> branch and publish-heal.js opens the pull request. The list file is hashed before the run and again before this stage and at the end: a run that changed it is a harness error
 //   8. report.js (the summary; Slack only at postResults=auto and only if a webhook is in the environment), then ledger budget-record
 // Every child gets QA_AUTONOMOUS=1 and QA_CONTEXT_MODE=config whatever the caller's environment said, QA_RUN_ID, and the tiers this run was asked for (QA_TIERS, QA_DRY_RUN). The kill
 // switch is looked at again before every stage that can write. The launcher never passes a flag that skips hooks or permission checks, or an allow-list, to anything (lib/headless.js refuses them, and a test greps for them).
+// A fourth kind, `explore`, has no test run: it runs the exploratory stage (scripts/explore/run.js: a model with a browser, behind a proxy that lets it reach the test environment only) in place of step 4 and
+// goes on to 6 and 8. Its findings are plan steps marked `origin: "exploratory"`, which can only ever be PROPOSED (lib/proposals.js capTier), whatever the tier. Exit 0 = nothing found, 1 = findings (proposed), 2 = the
+// proof that the guard ran did not hold (the findings are thrown away), 3 = halted, 5 = the session hit its cost cap. With no `explore` block in qa-config.json it does nothing and exits 0.
 // Output: { ok, data: { runId, kind, complete, stages[], warnings[], error? } }. Exit codes: 0 passed (or nothing to do) · 1 tests failed (triaged, acted on or proposed per tier) ·
 // 2 harness error · 3 halted by the kill switch · 4 refused to start (a lock or a cooldown) · 5 stopped by a budget (wall clock, cost, turns): complete is false.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { usage, readJson, jsonPrinter, parseFlags } = require('../lib/cli');
@@ -28,19 +34,25 @@ const { enabledLedger } = require('../ledger/lib/enable');
 const { ticketProblem } = require('../ledger/lib/locks');
 const { parseTierFlags } = require('./lib/tiers');
 const { writeGuard, strictest } = require('./lib/may-write');
-const { STEP_OP, STEP_ACTIONS, own } = require('./lib/proposals');
+const { STEP_OP, STEP_ACTIONS, own, capTier } = require('./lib/proposals');
 const { buildClaudeArgs, assertSafeArgs, draftPrompt, parseSession, parseDrafts, MAX_REQUESTS } = require('./lib/headless');
 const { haltSource } = require('../../hooks/lib/tier-guard');
+const { exploreStage, inspect: inspectExplore } = require('../explore/run');
+const { startProxy: realStartProxy } = require('../explore/proxy');
+const { quarantineSettings } = require('../quarantine/settings');
+const { validRef } = require('../quarantine/load');
+const crypto = require('crypto');
 
 const EXIT = { PASS: 0, FAILED: 1, HARNESS: 2, HALTED: 3, REFUSED: 4, BUDGET: 5 };
-const KINDS = ['ticket', 'nightly', 'pr'];
+const KINDS = ['ticket', 'nightly', 'pr', 'explore'];
 const FLAGS = {
   '--config': { key: 'config' },
   '--tier': { key: 'tiers', list: true },
   '--dry-run': { key: 'dryRun', set: true },
   '--skip-network': { key: 'skipNetwork', set: true },
+  '--quarantine-base': { key: 'quarantineBase' },
 };
-const OWNED_FLAGS = ['--heal', '--no-heal', '--run-id', '--ticket', '--config', '--ledger-dir', '--no-plan', '--out'];
+const OWNED_FLAGS = ['--run-kind', '--quarantine-base', '--heal', '--no-heal', '--run-id', '--ticket', '--config', '--ledger-dir', '--no-plan', '--out'];
 const DEFAULT_SESSION_USD = 1;
 const HEAL_BRANCH = /^qa(\/[A-Za-z0-9._-]+)+$/;
 const TOKEN = /^qafp[0-9a-f]{12}$/;
@@ -64,6 +76,7 @@ function cwdFrom(runFlags, fallback) {
 function validate(kind, id, runFlags = []) {
   if (!KINDS.includes(kind)) throw usage(`the first argument is ${KINDS.join(', ')}`);
   if (kind === 'nightly' && id !== undefined) throw usage('nightly takes no id');
+  if (kind === 'explore' && (id !== undefined || runFlags.length)) throw usage('explore takes no id and no flags for orchestrate.js: there is no test run');
   if (kind === 'ticket' && (id === undefined || ticketProblem(id))) throw usage(`a ticket run needs the ticket id${id === undefined ? '' : `: ${ticketProblem(id)}`}`);
   if (kind === 'pr' && !/^[1-9]\d{0,9}$/.test(String(id))) throw usage('a pr run needs the pull request number');
   for (const f of runFlags) {
@@ -76,7 +89,7 @@ function parseArgs(argv) {
   const at = argv.indexOf('--');
   const head = at < 0 ? argv : argv.slice(0, at);
   const runFlags = at < 0 ? [] : argv.slice(at + 1);
-  if (head.length > 2) throw usage('expected <ticket ID | pr N | nightly>, then optionally -- and flags for orchestrate.js');
+  if (head.length > 2) throw usage('expected <ticket ID | pr N | nightly | explore>, then optionally -- and flags for orchestrate.js');
   const [kind, id] = head;
   validate(kind, id, runFlags);
   return { kind, id, runFlags };
@@ -86,11 +99,12 @@ const stamp = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\
 const runIdFor = (kind, id, ms) => `auto-${kind}${id === undefined ? '' : `-${String(id).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60)}`}-${stamp(ms)}`;
 const parseDoc = (text) => { try { const d = JSON.parse(String(text)); return d && typeof d === 'object' ? d : null; } catch { return null; } };
 
-async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cwd = process.cwd(), configPath, tierFlags = {}, dryRun = false, skipNetwork = false, exec, now = Date.now, chooseModel = () => undefined, claudeBin = 'claude' }) {
+async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cwd = process.cwd(), configPath, tierFlags = {}, dryRun = false, skipNetwork = false, quarantineBase, exec, now = Date.now, chooseModel = () => undefined, claudeBin = 'claude', startProxy = realStartProxy }) {
   const startedAt = now();
   const data = { runId: null, kind, complete: true, stages: [], warnings: [] };
   const done = (code, extra = {}) => ({ code, data: { ...data, ...extra } });
   try { validate(kind, id, runFlags); } catch (e) { return done(EXIT.HARNESS, { error: e.message }); }
+  if (quarantineBase !== undefined && !validRef(quarantineBase)) return done(EXIT.HARNESS, { error: `--quarantine-base ${JSON.stringify(String(quarantineBase).slice(0, 40))} is not a plain ref name` });
   const runId = runIdFor(kind, id, startedAt);
   if (!isValidRunId(runId)) return done(EXIT.HARNESS, { error: 'the run id could not be made' });
   data.runId = runId;
@@ -121,6 +135,13 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
   if (halted('start')) return done(EXIT.HALTED);
   if (!led) return done(EXIT.HARNESS, { error: 'the launcher needs the run ledger: add a `ledger` block to qa-config.json' });
 
+  // an exploratory run is off unless the project wrote an `explore` block: nothing starts without one (no preflight, no proxy, no model), and a bad block is a harness error before anything does
+  if (kind === 'explore') {
+    const probe = inspectExplore({ configFile: guard.file, runCwd: cwdFrom(runFlags, cwd) });
+    if (probe.off) { warn('the exploratory stage is not turned on: qa-config.json has no "explore" block, so nothing was run'); return done(EXIT.PASS, { skipped: 'explore' }); }
+    if (probe.error) return done(EXIT.HARNESS, { error: probe.error });
+  }
+
   const tierOf = (actions) => strictest(actions.map((a) => guard.tiers.actions[a].effective));
   const childEnv = (extra = {}) => {
     const e = { ...env, QA_AUTONOMOUS: '1', QA_CONTEXT_MODE: 'config', QA_RUN_ID: runId, ...(projectDir ? { CLAUDE_PROJECT_DIR: projectDir } : {}) };
@@ -135,6 +156,24 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
   const node = (name, file, args, opts = {}) => exec('node', [file, ...args], { env: childEnv(opts.env), cwd, timeoutMs: opts.timeoutMs }).then((r) => { stage(name, r.code); return r; });
   const cfg = ['--config', guard.file];
   const ticket = kind === 'ticket' ? id : kind === 'pr' ? `pr-${id}` : undefined;
+  const runCwd = cwdFrom(runFlags, cwd);
+  // the same tier flags and dry-run the launcher resolved: each script resolves its own tiers, so the strictest of the two governs and a dry run is a dry run in all of them
+  const tierArgs = [...cfg, ...(dryRun ? ['--dry-run'] : []), ...Object.entries(tierFlags).flatMap(([action, tier]) => ['--tier', `${action}=${tier}`])];
+  // The quarantine list: a model's write to it would silence its own failure, and the gate is name-based (a limit of Phase 4). So the file is hashed before the run, before the policy stage
+  // and at the end, and a run that changed it is a harness error: the change is not acted on, and the run is not green.
+  let qSettings = null;
+  try { qSettings = quarantineSettings({ configPath: guard.file, env }).config; } catch (e) { warn(`the quarantine settings are not valid (${e.message}): the policy does not run`); }
+  const listFile = qSettings ? path.resolve(runCwd, qSettings.file) : null;
+  const digest = () => {
+    if (!listFile) return null;
+    try { const st = fs.lstatSync(listFile); return st.isFile() ? crypto.createHash('sha256').update(fs.readFileSync(listFile)).digest('hex') : `not-a-file:${st.isSymbolicLink() ? 'link' : 'other'}`; } catch { return 'absent'; }
+  };
+  const listBefore = digest();
+  const listChanged = (where) => {
+    if (digest() === listBefore) return false;
+    warn(`the quarantine list (${qSettings.file}) changed ${where}: nothing was done with it, and the run is a harness error`);
+    return true;
+  };
 
   // 2. preflight
   const pre = await exec('bash', [script('preflight.sh'), ...cfg, ...(skipNetwork ? ['--skip-network'] : [])], { env: childEnv(), cwd, timeoutMs: 120000 });
@@ -148,19 +187,45 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
   const limits = (((parseDoc(chk.stdout) || {}).data || {}).limits) || {};
   const sessionCap = Number.isFinite(limits.maxCostUsd) && limits.maxCostUsd > 0 ? limits.maxCostUsd : DEFAULT_SESSION_USD;
 
-  // 4. the code stages. A green run ends here, with no model.
+  // 4. the code stages. A green run ends here, with no model. An exploratory run has no test run: its stage is the model with a browser (scripts/explore/run.js).
   if (halted('before-orchestrate')) return done(EXIT.HALTED);
   const healAuto = tierOf(['healTests']) === 'auto';
-  const orch = await node('orchestrate', script('triage', 'orchestrate.js'), [...cfg, '--run-id', runId, ...(ticket ? ['--ticket', ticket] : []), ...(healAuto ? [] : ['--no-heal']), ...runFlags]);
-  const odoc = parseDoc(orch.stdout);
-  if (orch.code === 4) return done(EXIT.REFUSED, { error: 'the run was refused: a lock or a cooldown' });
-  if (orch.code !== 0 && orch.code !== 5) return done(EXIT.HARNESS, { error: `the run could not be completed (orchestrate.js exit ${orch.code})` });
-  if (!odoc || !odoc.data) return done(EXIT.HARNESS, { error: 'orchestrate.js printed no result' });
-  const result = odoc.data;
-  let code = orch.code === 5 ? EXIT.BUDGET : result.status === 'green' ? EXIT.PASS : EXIT.FAILED;
-  if (orch.code === 5) data.complete = false;
   const spent = { costUsd: null, turns: null };
   let stop = null; // 'halted' | 'harness' | 'budget'
+  let orch; let result; let code;
+  let exploreDrafts = {}; // an exploratory finding's draft is written by code (scripts/explore/verdicts.js), so a run of that kind has no draft session
+  if (kind === 'explore') {
+    // orchestrate.js puts a run in the ledger; an exploratory run has no orchestrate stage, so the launcher does. Without a run.start, budget-record has no run to write the spend to (it refuses) and report.js cannot find the run.
+    // Flake history is built from test.result records only, so this adds nothing to it.
+    const inLedger = (type, fields) => { if (!led) return; try { led.ledger.record(runId, type, fields); } catch (e) { warn(`ledger: ${e.message}`); } };
+    inLedger('run.start', { framework: 'explore', pid: process.pid, host: os.hostname() }); // report.js reads `framework` to say what kind of run this was
+    const ex = await exploreStage({
+      runId, runCwd, configFile: guard.file, repoRoot, env: modelEnv(childEnv()), exec, claudeBin, model: chooseModel('explore'), sessionCap,
+      wallMs: Number.isFinite(limits.maxWallClockMs) && limits.maxWallClockMs > 0 ? limits.maxWallClockMs : 900000, startProxy, halted,
+    });
+    stage('explore', ex.status === 'ok' ? 0 : ex.status === 'halted' ? 3 : ex.status === 'budget' ? 5 : 2);
+    if (ex.status === 'halted') { inLedger('run.end', { exit: EXIT.HALTED, complete: false }); return done(EXIT.HALTED); }
+    for (const w of ex.warnings) warn(w);
+    spent.costUsd = ex.spent.costUsd; spent.turns = ex.spent.turns;
+    if (ex.toolCalls !== undefined) data.explore = { toolCalls: ex.toolCalls, findings: ex.findings };
+    orch = { code: 0 };
+    result = { status: 'explore-failed' };
+    code = EXIT.PASS;
+    if (ex.status === 'budget') { stop = 'budget'; data.complete = false; data.error = ex.error; code = EXIT.BUDGET; }
+    else if (ex.status !== 'ok') { stop = 'harness'; data.complete = false; data.error = ex.error; code = EXIT.HARNESS; }
+    else { result = { status: ex.findings ? 'explored' : 'green', files: { plan: ex.planFile } }; exploreDrafts = ex.drafts; code = ex.findings ? EXIT.FAILED : EXIT.PASS; }
+    // as orchestrate.js does: the exit is the stage's own (0 when it worked, findings or not: they are proposals), not the launcher's exit code for CI, which is 1 when something was found
+    inLedger('run.end', { exit: ex.status === 'ok' ? 0 : code, complete: ex.status === 'ok' });
+  } else {
+    orch = await node('orchestrate', script('triage', 'orchestrate.js'), [...cfg, '--run-id', runId, ...(ticket ? ['--ticket', ticket] : []), ...(healAuto ? [] : ['--no-heal']), '--run-kind', kind, ...(quarantineBase ? ['--quarantine-base', quarantineBase] : []), ...runFlags]);
+    const odoc = parseDoc(orch.stdout);
+    if (orch.code === 4) return done(EXIT.REFUSED, { error: 'the run was refused: a lock or a cooldown' });
+    if (orch.code !== 0 && orch.code !== 5) return done(EXIT.HARNESS, { error: `the run could not be completed (orchestrate.js exit ${orch.code})` });
+    if (!odoc || !odoc.data) return done(EXIT.HARNESS, { error: 'orchestrate.js printed no result' });
+    result = odoc.data;
+    code = orch.code === 5 ? EXIT.BUDGET : result.status === 'green' ? EXIT.PASS : EXIT.FAILED;
+    if (orch.code === 5) data.complete = false;
+  }
 
   // orchestrate was run in `cwd`, so a relative path it reports is relative to that, not to wherever this process was started
   const planFile = result.files && typeof result.files.plan === 'string' ? path.resolve(cwd, result.files.plan) : null;
@@ -169,12 +234,14 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
     try { plan = readJson(planFile, { unwrap: true }); } catch (e) { warn(`the plan could not be read: ${e.message}`); }
     if (plan && plan.runId !== runId) { warn(`the plan is for run ${JSON.stringify(String(plan.runId).slice(0, 60))}, not this run: it is not acted on`); plan = null; stop = 'harness'; }
     const steps = plan && Array.isArray(plan.actions) ? plan.actions.filter((a) => a && typeof a === 'object' && own(STEP_OP, a.step)) : [];
-    const tiered = steps.map((a) => ({ action: a, tier: tierOf(own(STEP_ACTIONS, a.step)) }));
-    const draftable = tiered.filter((t) => own(STEP_OP, t.action.step) === 'create-bug' && t.tier !== 'off' && TOKEN.test(String(t.action.token)));
+    // an exploratory step is capped at propose whatever the tier says (capTier); act.js would refuse it too
+    const tiered = steps.map((a) => ({ action: a, tier: capTier(a, tierOf(own(STEP_ACTIONS, a.step))) }));
+    const draftable = tiered.filter((t) => own(STEP_OP, t.action.step) === 'create-bug' && t.tier !== 'off' && t.action.origin !== 'exploratory' && TOKEN.test(String(t.action.token)));
     const draftsDir = path.join(path.dirname(planFile), 'drafts');
     // a fresh folder every run: a draft left by an earlier run (or a link put where the folder goes) is never read as this run's
     fs.rmSync(draftsDir, { recursive: true, force: true });
     fs.mkdirSync(draftsDir, { recursive: true, mode: 0o700 });
+    for (const [token, draft] of Object.entries(exploreDrafts)) if (TOKEN.test(token) && tiered.some((x) => x.action.token === token)) fs.writeFileSync(path.join(draftsDir, `${token}.json`), JSON.stringify(draft), { mode: 0o600 });
 
     // 5. words, if a step needs them
     if (draftable.length) {
@@ -200,7 +267,7 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
 
     // 6. act, then propose
     // the same tier flags and dry-run the launcher resolved: each script resolves its own tiers (it is also a command a person can run), so the strictest of the two governs and a dry run is a dry run in all of them
-    const planArgs = ['--plan', planFile, '--drafts-dir', draftsDir, ...cfg, ...(dryRun ? ['--dry-run'] : []), ...Object.entries(tierFlags).flatMap(([action, tier]) => ['--tier', `${action}=${tier}`])];
+    const planArgs = ['--plan', planFile, '--drafts-dir', draftsDir, ...tierArgs];
     if (!stop && tiered.some((t) => t.tier === 'auto')) {
       if (halted('before-act')) stop = 'halted';
       else {
@@ -217,6 +284,35 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
     }
   }
 
+  // 6b. the quarantine policy. It runs after a completed nightly run (red or green: a flake shows in either), and only when the project turned it on and the tier is not off.
+  // The tracker steps above wrote nothing about it, and nothing here changes the run's exit code: a proposal or a branch is something for a person to look at.
+  if (!stop && orch.code === 0 && kind === 'nightly' && qSettings && tierOf(['quarantine']) !== 'off') {
+    if (halted('before-quarantine')) stop = 'halted';
+    else if (listChanged('during the run')) stop = 'harness';
+    else {
+      const q = await node('quarantine-evaluate', script('quarantine', 'evaluate.js'), ['--run-id', runId, '--kind', kind, '--cwd', runCwd, ...(quarantineBase ? ['--quarantine-base', quarantineBase] : []), ...tierArgs]);
+      const qdoc = parseDoc(q.stdout);
+      if (q.code !== 0 || !qdoc || !qdoc.data) warn(`the quarantine policy could not be run (evaluate.js exit ${q.code}): nothing was proposed`);
+      else if (qdoc.data.status === 'evaluated' && qdoc.data.tier === 'auto' && Array.isArray(qdoc.data.changes) && qdoc.data.changes.length) {
+        if (halted('before-quarantine-apply')) stop = 'halted';
+        else {
+          // built from the list the policy READ: a list that is not the one on the branch it builds on (a checkout that is not at origin's default, a base that is not the default) is refused, not guessed at
+          const a = await node('quarantine-apply', script('quarantine', 'apply.js'), ['--run-id', runId, '--cwd', runCwd, ...(/^[0-9a-f]{64}$/.test(String(qdoc.data.listHash)) ? ['--expect-list-hash', qdoc.data.listHash] : []), ...tierArgs]);
+          const adoc = parseDoc(a.stdout);
+          if (a.code === 3) stop = 'halted';
+          else if (a.code !== 0 || !adoc || !adoc.data) warn(`apply.js refused or failed (exit ${a.code}): the quarantine list is unchanged`);
+          else if (adoc.data.status === 'kept' && typeof adoc.data.branch === 'string' && adoc.data.branch.length <= 100 && HEAL_BRANCH.test(adoc.data.branch) && !adoc.data.branch.includes('..')) {
+            if (halted('before-quarantine-publish')) stop = 'halted';
+            else {
+              const p = await node('publish-quarantine', script('autonomy', 'publish-heal.js'), ['--branch', adoc.data.branch, '--cwd', runCwd, '--run-id', runId, ...cfg]);
+              if (p.code === 3) stop = 'halted'; else if (p.code === 2) stop = 'harness'; else if (p.code !== 0) warn(`publish-heal.js refused or failed (exit ${p.code}): the quarantine change stays a local branch`);
+            }
+          }
+        }
+      }
+    }
+  }
+
   // 7. a kept heal, at healTests=auto
   const heal = result.heal;
   if (!stop && orch.code === 0 && healAuto && heal && heal.status === 'healed' && typeof heal.branch === 'string' && heal.branch.length <= 100 && HEAL_BRANCH.test(heal.branch) && !heal.branch.includes('..')) {
@@ -226,6 +322,8 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
       if (p.code === 3) stop = 'halted'; else if (p.code === 2) stop = 'harness'; else if (p.code !== 0) warn(`publish-heal.js refused or failed (exit ${p.code}): the heal stays a local branch`);
     }
   }
+
+  if (!stop && listChanged('during the run')) stop = 'harness';
 
   // 8. the summary and what the run spent. Neither writes to a tracker; Slack is a post, so it follows the tier and the halt
   if (!stop && halted('before-report')) stop = 'halted';
@@ -243,12 +341,14 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
 }
 
 // A child process, with its output buffered (capped) and a timeout that kills it; the model session gets its prompt on stdin.
-function realExec(file, args, { env, cwd, input, timeoutMs = 300000 } = {}) {
+// `group: true` starts the child in its own process group and a timeout kills the whole group: the exploratory session starts a browser server and a browser, which would otherwise outlive it.
+function realExec(file, args, { env, cwd, input, timeoutMs = 300000, group = false } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(file, args, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(file, args, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: group === true });
+    const kill = (sig) => { try { if (group === true && child.pid) process.kill(-child.pid, sig); else child.kill(sig); } catch { try { child.kill(sig); } catch { /* already gone */ } } };
     const MAX = 20 * 1024 * 1024;
     let out = ''; let err = ''; let over = false;
-    const timer = setTimeout(() => { over = true; child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 5000).unref(); }, timeoutMs);
+    const timer = setTimeout(() => { over = true; kill('SIGTERM'); setTimeout(() => kill('SIGKILL'), 5000).unref(); }, timeoutMs);
     child.stdout.on('data', (d) => { if (out.length < MAX) out += d; });
     child.stderr.on('data', (d) => { if (err.length < MAX) err += d; });
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: 127, stdout: out, stderr: `${err}${e.message}` }); });
@@ -262,7 +362,7 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
   const out = jsonPrinter(stdout);
   try {
     if (!argv.length || argv[0] === '-h' || argv[0] === '--help') {
-      stderr.write('Usage: launch.js <ticket ID | pr N | nightly> [--config P] [--tier action=tier ...] [--dry-run] [--skip-network] [-- <flags for orchestrate.js>]\n');
+      stderr.write('Usage: launch.js <ticket ID | pr N | nightly | explore> [--config P] [--tier action=tier ...] [--dry-run] [--skip-network] [--quarantine-base REF] [-- <flags for orchestrate.js>]\n');
       return argv.length ? 0 : EXIT.HARNESS;
     }
     const at = argv.indexOf('--');
@@ -273,7 +373,7 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
     const positional = o._; const tiers = o.tiers || []; const config = o.config; const dryRun = o.dryRun === true; const skipNetwork = o.skipNetwork === true;
     const { kind, id, runFlags } = parseArgs([...positional, ...rest]);
     const repoRoot = path.resolve(__dirname, '..', '..');
-    const r = await launch({ kind, id, runFlags, env, repoRoot, configPath: config, tierFlags: parseTierFlags(tiers), dryRun, skipNetwork, exec, now });
+    const r = await launch({ kind, id, runFlags, env, repoRoot, configPath: config, tierFlags: parseTierFlags(tiers), dryRun, skipNetwork, quarantineBase: o.quarantineBase, exec, now });
     out({ ok: r.code === EXIT.PASS || r.code === EXIT.FAILED, data: r.data });
     return r.code;
   } catch (err) {

@@ -63,6 +63,9 @@ bats \
   tests/triage.bats \
   tests/ledger.bats \
   tests/autonomy.bats \
+  tests/quarantine.bats \
+  tests/coverage.bats \
+  tests/explore.bats \
   tests/tier-guard.bats \
   tests/commands-adapter-drift.bats \
   tests/evals.bats \

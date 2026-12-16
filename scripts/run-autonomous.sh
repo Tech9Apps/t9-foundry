@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Start an unattended QA run: scripts/run-autonomous.sh <ticket ID | pr N | nightly> [options] [-- flags for orchestrate.js]
+# Start an unattended QA run: scripts/run-autonomous.sh <ticket ID | pr N | nightly | explore> [options] [-- flags for orchestrate.js]
 #
 #   ticket ID   run for one ticket        pr N   run for one pull request        nightly   run the suite, no ticket
+#   explore     an exploratory session: a model with a browser looks at the test environment (needs an `explore` block in qa-config.json; takes no id and no flags after --); what it finds is only proposed
 #   --config P       use this qa-config.json instead of resolving one
 #   --tier a=t       tighten an action's tier (off | propose | auto); a flag never loosens what the project set. Repeatable
 #   --dry-run        turn every auto into propose: nothing is written to a tracker or pushed
@@ -22,7 +23,7 @@ usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
-  "") echo "Usage: scripts/run-autonomous.sh <ticket ID | pr N | nightly> [options]" >&2; usage >&2; exit 2 ;;
+  "") echo "Usage: scripts/run-autonomous.sh <ticket ID | pr N | nightly | explore> [options]" >&2; usage >&2; exit 2 ;;
 esac
 
 if ! command -v node >/dev/null 2>&1; then

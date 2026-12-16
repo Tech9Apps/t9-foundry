@@ -304,6 +304,8 @@ After ticket source and repo are configured, write the remaining fields from Pha
 
 **autonomy** — do NOT write an `autonomy` block. Autonomous runs (`scripts/run-autonomous.sh`, see `docs/autonomy.md`) treat a missing block as `propose` for every action, which writes nothing remote. A project opts in to `auto`, one action at a time, with `/reconfigure` after it has read the proposals for a while.
 
+**triage.quarantine** and **explore** — do NOT write a `triage.quarantine` block and do NOT write an `explore` block. Each turns a Phase 5 part on by existing (the flaky-test quarantine policy; the exploratory browser session), so neither belongs in a first configuration. `/reconfigure` writes them, after the engineer has chosen the numbers or the mode (`interact` needs `disposableData: true`); see `docs/autonomy.md`.
+
 ### Phase 8 — Validation Pass
 
 1. Read the config: `jq . qa-config.json`
@@ -341,7 +343,7 @@ Recommended next step:
   /create-test-plan {TICKET-ID}   ← start here for your first ticket
 ```
 
-Autonomous (unattended) runs are off until you set them up: with no `autonomy` block every action is only a proposal. See `docs/autonomy.md`; `/setup-ci` installs the workflows and `/reconfigure` changes a tier.
+Autonomous (unattended) runs are off until you set them up: with no `autonomy` block every action is only a proposal, and quarantine and exploratory testing do nothing without their own config blocks. See `docs/autonomy.md`; `/setup-ci` installs the workflows and `/reconfigure` changes a tier or turns those on.
 
 If `testFramework.type` was not set, add:
 "No e2e framework was configured. Run `/setup-e2e-framework` to scaffold one before using `/write-e2e-tests`."

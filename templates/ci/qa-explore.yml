@@ -1,0 +1,144 @@
+# Weekly exploratory QA run (docs/autonomy.md, "Exploratory testing"). Installed by /setup-ci; edit the cron line, not the shape.
+#
+# A model drives a headless browser against the TEST environment in qa-config.json (environments.testEnvironmentBaseUrl) and reports what looks broken. Its browser can reach that one origin and
+# nothing else (the launcher starts a proxy and refuses every other host), it cannot click or type unless the config says `explore.mode: "interact"` with `disposableData: true`, and what it finds
+# is only ever PROPOSED: a person approves each one (scripts/autonomy/approve.js), whatever the `fileBug` tier says. With no `explore` block in qa-config.json this run does nothing.
+#
+# Names to set, in the repository's Settings (never values in this file):
+#   variables: QA_HARNESS_REPOSITORY (owner/name of the harness), QA_HARNESS_REF (a full commit sha or a version tag: the run refuses anything else), QA_CLAUDE_CLI_VERSION
+#              (an exact version, such as 2.1.294), QA_PLAYWRIGHT_VERSION (an exact version of the playwright package that installs the browser), QA_HALT (set to 1 to stop every run)
+#   secrets:   ANTHROPIC_API_KEY, QA_HARNESS_TOKEN (only if the harness repository is private)
+# No tracker token and no write permission: this run files nothing. If the app needs a login, the owner supplies a storage-state file (explore.storageStatePath, outside the repository);
+# writing it from a secret is a step you add here, and it is never committed.
+name: QA exploratory
+
+on:
+  schedule:
+    - cron: '0 7 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# One exploratory run at a time, and never cancel one in flight.
+concurrency:
+  group: qa-explore
+  cancel-in-progress: false
+
+jobs:
+  qa:
+    name: Exploratory QA
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      QA_HALT: ${{ vars.QA_HALT }}
+      QA_HARNESS_REPOSITORY: ${{ vars.QA_HARNESS_REPOSITORY }}
+      QA_HARNESS_REF: ${{ vars.QA_HARNESS_REF }}
+      QA_CLAUDE_CLI_VERSION: ${{ vars.QA_CLAUDE_CLI_VERSION }}
+      QA_PLAYWRIGHT_VERSION: ${{ vars.QA_PLAYWRIGHT_VERSION }}
+    steps:
+      - name: Halt check
+        run: |
+          if [ "$QA_HALT" = "1" ]; then
+            echo "::notice::QA_HALT is set: this run was not started"
+            exit 0
+          fi
+          echo "QA_PROCEED=1" >> "$GITHUB_ENV"
+
+      # The harness runs with this job's secrets, so it is pinned: a full commit sha or a version tag, never a branch and never empty (an empty ref is the default branch).
+      - name: Check the harness pin
+        if: env.QA_PROCEED == '1'
+        run: |
+          # bash's own regex match, which anchors on the whole value (grep checks line by line, so a value with a newline in it would pass)
+          repo_ok='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
+          ref_ok='^([0-9a-f]{40}|v[0-9][A-Za-z0-9._-]*)$'
+          cli_ok='^[0-9]+[.][0-9]+[.][0-9]+$'
+          if [[ ! $QA_HARNESS_REPOSITORY =~ $repo_ok ]]; then
+            echo "::error::the variable QA_HARNESS_REPOSITORY must be owner/name"; exit 1
+          fi
+          if [[ ! $QA_HARNESS_REF =~ $ref_ok ]]; then
+            echo "::error::the variable QA_HARNESS_REF must be a full commit sha or a version tag such as v1.2.0, not a branch and not empty (a sha is the only pin that cannot be moved)"; exit 1
+          fi
+          if [[ ! $QA_CLAUDE_CLI_VERSION =~ $cli_ok ]]; then
+            echo "::error::the variable QA_CLAUDE_CLI_VERSION must be an exact version such as 2.1.294"; exit 1
+          fi
+      # persist-credentials: false keeps the repository's own git config free of a token.
+      - uses: actions/checkout@v4
+        if: env.QA_PROCEED == '1'
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        if: env.QA_PROCEED == '1'
+        with:
+          repository: ${{ vars.QA_HARNESS_REPOSITORY }}
+          ref: ${{ vars.QA_HARNESS_REF }}
+          path: .qa-harness
+          persist-credentials: false
+          token: ${{ secrets.QA_HARNESS_TOKEN || github.token }}
+
+      - uses: actions/setup-node@v4
+        if: env.QA_PROCEED == '1'
+        with:
+          node-version: '22'
+
+      - name: Install the model CLI (a pinned version)
+        if: env.QA_PROCEED == '1'
+        run: npm install --global "@anthropic-ai/claude-code@$QA_CLAUDE_CLI_VERSION"
+
+      # The browser the session drives. Its version is pinned too: the browser server itself (@playwright/mcp) is pinned by explore.serverVersion in qa-config.json, and which browser build it
+      # wants follows from that, which is a live check (docs/phase-5-design.md, "Gates before anything is turned on").
+      - name: Install the browser (a pinned version)
+        if: env.QA_PROCEED == '1'
+        run: |
+          pw_ok='^[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9.-]+)?$'
+          if [[ ! $QA_PLAYWRIGHT_VERSION =~ $pw_ok ]]; then
+            echo "::error::the variable QA_PLAYWRIGHT_VERSION must be an exact version such as 1.55.0"; exit 1
+          fi
+          npx --yes "playwright@$QA_PLAYWRIGHT_VERSION" install --with-deps chromium
+
+      # The ledger is what lets a later run know a finding was proposed lately. Restored here and saved after the run EVEN WHEN the run failed (a plain cache step saves only on success).
+      - name: Restore the run ledger
+        if: env.QA_PROCEED == '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: .qa-ledger
+          key: qa-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: qa-ledger-
+
+      - name: Run
+        if: env.QA_PROCEED == '1'
+        env:
+          CLAUDE_PROJECT_DIR: ${{ github.workspace }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          bash .qa-harness/scripts/run-autonomous.sh explore --config "$GITHUB_WORKSPACE/qa-config.json"
+          code=$?
+          # 1 = the session found something (proposals are in the results: a person approves them), which is why the job is not green.
+          # 3 = halted by the kill switch, 4 = refused to start (another run holds the lock): neither is a failure.
+          if [ "$code" -eq 3 ] || [ "$code" -eq 4 ]; then echo "::notice::run ended with exit $code (halted or refused), not a test failure"; exit 0; fi
+          exit "$code"
+
+      - name: Save the run ledger
+        if: always() && env.QA_PROCEED == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: .qa-ledger
+          key: qa-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # What is kept: the plan, the validated findings, and the proposals a person reads and approves. NOT the browser's own output folder (screenshots and page snapshots stay on the runner).
+      - name: Keep the results
+        if: always() && env.QA_PROCEED == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-results
+          path: |
+            qa-results/explore/*/plan.json
+            qa-results/explore/*/findings.json
+            .qa-ledger/audit.jsonl
+            .qa-ledger/proposals/
+          if-no-files-found: ignore
+          include-hidden-files: true   # .qa-ledger starts with a dot, and upload-artifact skips hidden files unless told to
+          retention-days: 14

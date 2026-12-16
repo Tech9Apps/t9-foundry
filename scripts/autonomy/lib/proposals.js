@@ -90,6 +90,10 @@ function inputFor(action, drafts) {
 
 const strictest = (list) => list.reduce((worst, t) => (looseness(t) < looseness(worst) ? t : worst), 'auto');
 
+// A step an exploratory session produced (`origin: "exploratory"`, set by scripts/explore/verdicts.js) is at most PROPOSED, whatever tier the project configured: its cap is a property of where it
+// came from (docs/phase-5-design.md). `off` stays off. Any other step is untouched.
+const capTier = (action, tier) => (action && typeof action === 'object' && action.origin === 'exploratory' ? strictest([tier, 'propose']) : tier);
+
 function propose({ plan, ledger, tiers, drafts = {}, now = Date.now, ttlMs = TTL_MS }) {
   const runId = checkRunId(plan.runId);
   // the whole plan is read before anything is written: a bad step must not leave half of the proposals behind
@@ -104,7 +108,7 @@ function propose({ plan, ledger, tiers, drafts = {}, now = Date.now, ttlMs = TTL
     const op = own(STEP_OP, action.step);
     if (!op) continue; // a step that writes nothing to the tracker (a flaky report, a propose, a dismissal) has nothing to propose
     n += 1;
-    const tier = strictest(own(STEP_ACTIONS, action.step).map((a) => tiers.actions[a].effective));
+    const tier = capTier(action, strictest(own(STEP_ACTIONS, action.step).map((a) => tiers.actions[a].effective)));
     const about = { n, step: action.step, token: action.token };
     if (tier !== 'propose') {
       skipped.push({ ...about, tier, reason: tier === 'off' ? 'its tier is off: nothing is proposed and nothing is done' : 'its tier is auto: act.js does it, a proposal would be a second way to make the same write' });
@@ -127,7 +131,7 @@ function propose({ plan, ledger, tiers, drafts = {}, now = Date.now, ttlMs = TTL
     ledger.audit(runId, 'proposal', { n, op, key, planHash, ...(inputHash ? { inputHash } : {}), expiresAt });
     const doc = {
       v: VERSION, runId, n, status: 'pending', createdAt, expiresAt, op, step: action.step, key, token: action.token, fingerprint: action.fingerprint,
-      test: action.test, planHash, ...(inputHash ? { inputHash } : {}), input, ...(draftProblem ? { draftProblem } : {}),
+      test: action.test, ...(action.origin === 'exploratory' ? { origin: 'exploratory' } : {}), planHash, ...(inputHash ? { inputHash } : {}), input, ...(draftProblem ? { draftProblem } : {}),
       ...(action.evidence ? { evidence: action.evidence } : {}), ...(action.existing ? { existing: action.existing } : {}),
     };
     writeJson(fileFor(ledger, runId, n), doc);
@@ -221,4 +225,4 @@ async function approve({ ledger, runId, n, adapter, reject = false, confirm, rec
   return { runId, n, status: 'approved', result: readProposal(ledger, runId, n).result };
 }
 
-module.exports = { propose, approve, readProposal, defaultRecheck, planHashOf, inputHashOf, proposalsDir, inputFor, checkRunId, own, strictest, STEP_OP, STEP_ACTIONS, TTL_MS };
+module.exports = { propose, approve, readProposal, markFile, fileFor, canonical, sha, defaultRecheck, planHashOf, inputHashOf, proposalsDir, inputFor, checkRunId, own, strictest, capTier, STEP_OP, STEP_ACTIONS, TTL_MS };

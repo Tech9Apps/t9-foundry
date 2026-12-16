@@ -13,6 +13,8 @@
 //   - `--max-turns` is in the binary and not in `--help`. It could not be tried from the session that built this (the CLI's login had expired), so it is not
 //     passed unless the caller says it was verified (`turnsVerified`); the cost cap and the wall clock are what is enforced.
 
+const { unsafeDraft } = require('../../lib/draft-text'); // shared with the exploratory session (scripts/explore/findings.js)
+
 const FORBIDDEN_FLAGS = ['--bare', '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions'];
 const MAX_REQUESTS = 20;
 const EVIDENCE_EACH = 1500;
@@ -107,15 +109,6 @@ function parseSession(text) {
     try { drafts = t ? JSON.parse(t) : null; } catch { drafts = null; }
   }
   return { ok: true, costUsd, turns, stop: null, drafts };
-}
-
-// Words the model wrote become a tracker item that code files and a person reads. A draft may not carry another failure's fingerprint token (plan.js decides a bug already
-// exists by finding a token in its text), any harness marker (code adds the right one), an image or markup that fetches from a server, or a mention that pages a whole channel.
-function unsafeDraft(text, own) {
-  if ((text.match(/qafp[0-9a-f]{12}/g) || []).some((t) => t !== own)) return true;
-  if (/qa-harness-/i.test(text)) return true;
-  if (/!\[|<\s*\/?\s*(img|script|iframe|svg|a|link|style|object|embed|form|input|meta)\b/i.test(text)) return true;
-  return /@(everyone|channel|here)\b/i.test(text);
 }
 
 const shortString = (v, n) => typeof v === 'string' && v.trim().length > 0 && v.length <= n;
