@@ -16,9 +16,10 @@ const { buildSettings, writeSettings } = require('./settings');
 const { buildExploreArgs, assertSafeExploreArgs, explorePrompt, parseStream, reconcile } = require('./session');
 const { parseFindings } = require('./findings');
 const { buildPlan } = require('./verdicts');
-const { readGuardLog } = require('../../hooks/lib/explore-guard');
+const { readGuardLog, readNetworkLog } = require('../../hooks/lib/explore-guard');
 const { loadConfig, decide: urlDecide } = require('../../hooks/lib/url-guard');
 
+const TARGET = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+):\d{1,5}$/; // host:port, as the proxy and the page's network log both write it
 const fail = (status, error, extra = {}) => ({ status, error, warnings: [], spent: { costUsd: null, turns: null }, findings: 0, ...extra });
 const mkdir = (p) => fs.mkdirSync(p, { mode: 0o700 });
 
@@ -85,7 +86,8 @@ async function exploreStage({ runId, runCwd, configFile, repoRoot, env, exec, cl
     const stream = parseStream(r.stdout);
     if (!stream.ok) return fail('harness', `${stream.error}${r.code ? ` (the session exited ${r.code})` : ''}`);
     const spent = { costUsd: stream.session.costUsd, turns: stream.session.turns };
-    const proof = reconcile({ toolUses: stream.toolUses, guard: readGuardLog(guardDir) });
+    try { fs.writeFileSync(path.join(runDir, 'session-tools.json'), JSON.stringify(stream.calls), { mode: 0o600 }); } catch { /* a diagnostic: its absence never changes the run */ }
+    const proof = reconcile({ toolUses: stream.hookedToolUses, guard: readGuardLog(guardDir), calls: stream.calls });
     if (!proof.ok) return fail('harness', proof.reason, { spent, toolCalls: stream.toolUses });
     if (stream.session.stop) return fail('budget', `the session stopped at its ${stream.session.stop} cap`, { spent, toolCalls: stream.toolUses });
     if (!stream.session.ok) return fail('harness', `the session failed: ${stream.session.error || 'no reason given'}`, { spent, toolCalls: stream.toolUses });
@@ -96,10 +98,23 @@ async function exploreStage({ runId, runCwd, configFile, repoRoot, env, exec, cl
     const parsed = parseFindings(answer, { origin: origin.text });
     const warnings = [];
     if (parsed.dropped) warnings.push(`${parsed.dropped} finding(s) were dropped: ${parsed.reasons.join('; ')}`);
-    const { plan, drafts } = buildPlan({ runId, findings: parsed.findings, offOrigin: denied });
+    // What the PAGE asked for comes from its own network log. A host it shows as blocked is the app's, and so is a refusal by the proxy whose host the log also shows; a refusal the log does not show is
+    // the browser's own background traffic (reaches the proxy too) and is named in a warning, never dropped silently. A session that never read the log cannot say what the page asked for: also a warning.
+    const log = readNetworkLog(guardDir);
+    const seen = new Set(log.seen);
+    const norm = (d) => (d && typeof d.target === 'string' ? d.target.toLowerCase() : '');
+    const unattributed = [...new Set(denied.filter((d) => !seen.has(norm(d))).map(norm).filter((x) => TARGET.test(x)))];
+    const ofPage = [...new Set([...denied.filter((d) => seen.has(norm(d))).map(norm), ...log.blocked])].map((target) => ({ target, why: 'off-origin request' }));
+    const unparsed = denied.filter((d) => !TARGET.test(norm(d))).length; // a malformed CONNECT, an Upgrade: no host to name, and not dropped without a trace
+    if (!log.read) warnings.push('the session did not read the page\'s network log, so requests the page made to other hosts may be missing from this run\'s findings');
+    else if (!log.complete) warnings.push('the session loaded or acted on a page after it last read the page\'s network log, so requests the page made to other hosts after that may be missing from this run\'s findings');
+    if (log.truncated) warnings.push('the page\'s network log held more requests than the run records, so some hosts may be missing from this run\'s findings');
+    if (unparsed) warnings.push(`${unparsed} refusal(s) by the proxy had no host and port to attribute (a malformed request or an upgrade attempt); they are counted in findings.json`);
+    if (unattributed.length) warnings.push(`${unattributed.length} refused request(s) were not in the page's network log, so they are not reported as the app's (most likely the browser's own background traffic): ${unattributed.slice(0, 8).join(', ')}${unattributed.length > 8 ? ', …' : ''}`);
+    const { plan, drafts } = buildPlan({ runId, findings: parsed.findings, offOrigin: ofPage });
     warnings.push(...plan.warnings);
     fs.writeFileSync(planFile, JSON.stringify({ ok: true, data: plan }), { mode: 0o600 });
-    fs.writeFileSync(path.join(runDir, 'findings.json'), JSON.stringify({ findings: parsed.findings, refused: denied.map((d) => d.target) }), { mode: 0o600 });
+    fs.writeFileSync(path.join(runDir, 'findings.json'), JSON.stringify({ findings: parsed.findings, refused: ofPage.map((d) => d.target), refusedUnattributed: unattributed, refusedUnparsed: unparsed }), { mode: 0o600 });
     return { status: 'ok', warnings, spent, findings: plan.actions.length, toolCalls: stream.toolUses, planFile, drafts };
   } catch (e) {
     return fail('harness', `the exploratory stage could not be run: ${String(e && e.message).split('\n')[0].slice(0, 200)}`);

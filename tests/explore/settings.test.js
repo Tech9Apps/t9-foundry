@@ -17,9 +17,9 @@ const sh = (cmd) => cmd; // the command string is what is checked
 describe('the settings file', () => {
   const s = buildSettings({ harness: HARNESS, configPath: '/work/p/qa-config.json', dir: '/tmp/run 1/explore' });
 
-  test('a PreToolUse and a PostToolUse hook on every tool, each a command that sets its own environment', () => {
-    assert.deepEqual(Object.keys(s.hooks).sort(), ['PostToolUse', 'PreToolUse']);
-    for (const [event, phase] of [['PreToolUse', 'pre'], ['PostToolUse', 'post']]) {
+  test('a PreToolUse, a PostToolUse and a PostToolUseFailure hook on every tool, each a command that sets its own environment', () => {
+    assert.deepEqual(Object.keys(s.hooks).sort(), ['PostToolUse', 'PostToolUseFailure', 'PreToolUse']);
+    for (const [event, phase] of [['PreToolUse', 'pre'], ['PostToolUse', 'post'], ['PostToolUseFailure', 'fail']]) {
       assert.equal(s.hooks[event].length, 1);
       assert.equal(s.hooks[event][0].matcher, '.*', 'every tool, built-ins too: a tool that is not on the allowlist is denied');
       const [h] = s.hooks[event][0].hooks;

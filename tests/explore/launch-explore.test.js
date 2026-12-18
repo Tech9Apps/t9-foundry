@@ -49,7 +49,9 @@ function setup({ config = {}, explore = {}, noExplore = false } = {}) {
     w.cwdListings.push(fs.readdirSync(call.cwd));
     fs.writeFileSync(path.join(guardDir, 'guard.log'), Array.from({ length: logged }, () => `${JSON.stringify({ phase: 'pre', decision: 'allow' })}\n`).join('') + Array.from({ length: posted }, (_, i) => `${JSON.stringify({ phase: 'post', decision: 'ok', ...(i < pages ? { page: true } : {}) })}\n`).join('') + (s.torn ? '{"phase":"pre"\n' : ''));
     if (s.tripwire) fs.writeFileSync(path.join(guardDir, 'tripwire'), 'left the test environment');
+    if (s.networkLog) fs.writeFileSync(path.join(guardDir, 'network-log'), ['read', ...(s.networkLog.seen || []).map((h) => `seen ${h}`), ...(s.networkLog.blocked || []).map((h) => `blocked ${h}`), ...(s.networkLog.nav ? ['nav'] : []), ...(s.networkLog.truncated ? ['truncated'] : [])].join('\n') + '\n');
     const lines = [JSON.stringify({ type: 'system', subtype: 'init' }), ...(s.tools ? [assistant(...Array.from({ length: s.tools }, (_, i) => use(`t${i}`)))] : []),
+      ...(s.refusedAnswers ? [assistant(...Array.from({ length: s.refusedAnswers }, (_, i) => ({ type: 'tool_use', id: `r${i}`, name: 'StructuredOutput', input: {} }))), JSON.stringify({ type: 'user', message: { content: Array.from({ length: s.refusedAnswers }, (_, i) => ({ type: 'tool_result', tool_use_id: `r${i}`, is_error: true, content: '<tool_use_error>InputValidationError: could not be parsed as JSON</tool_use_error>' })) } })] : []),
       JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.07, num_turns: 3, structured_output: { findings: s.findings }, ...(s.result || {}) })];
     return { code: s.code === undefined ? 0 : s.code, stdout: `${lines.join('\n')}\n`, stderr: '' };
   };
@@ -282,14 +284,186 @@ describe('launch explore: what comes of the answer', () => {
     assert.ok(!JSON.stringify(r.data).includes('SENTINEL-TITLE'));
   });
 
-  test('a request the proxy refused is a finding even when the model reported nothing', async () => {
+  test('a request the proxy refused is a finding even when the model reported nothing, when the page\'s own network log shows it', async () => {
     const w = setup();
     w.script.findings = [];
+    w.script.networkLog = { seen: ['localhost:4173', 'api.prod.example.com:443'] };
     w.denied.push({ target: 'api.prod.example.com:443', why: 'off-origin request', at: 'x' });
     const r = await w.run();
     assert.equal(r.code, EXIT.FAILED);
     assert.equal(w.proposals().length, 1);
     assert.match(w.proposals()[0].input.title, /api\.prod\.example\.com:443/);
+  });
+
+  // Found by the first live runs: Chromium's own background requests (autofill, updates, connectivity checks) reach the proxy and were proposed as "the app requested another host".
+  test('a refusal the page\'s network log does not show is not a finding: it is named in a warning and in findings.json, and the run is clean', async () => {
+    const w = setup();
+    w.script.findings = [];
+    w.script.networkLog = { seen: ['localhost:4173'] };
+    w.denied.push({ target: 'clients2.google.com:80', why: 'off-origin request', at: 'x' }, { target: 'www.gstatic.com:443', why: 'off-origin request', at: 'x' }, { target: 'www.gstatic.com:443', why: 'off-origin request', at: 'x' });
+    const r = await w.run();
+    assert.equal(r.code, EXIT.PASS);
+    assert.equal(w.proposals().length, 0);
+    const warning = r.data.warnings.find((m) => /network log/i.test(m));
+    assert.ok(warning, JSON.stringify(r.data.warnings));
+    assert.match(warning, /clients2\.google\.com:80/);
+    assert.match(warning, /www\.gstatic\.com:443/);
+    const f = JSON.parse(fs.readFileSync(path.join(path.dirname(argAfter(w.claudeCalls[0].args, '--mcp-config')), 'findings.json'), 'utf8'));
+    assert.deepEqual(f.refusedUnattributed.sort(), ['clients2.google.com:80', 'www.gstatic.com:443']);
+    assert.deepEqual(f.refused, []);
+  });
+
+  test('with no network log at all (the session never read it), every refusal is unattributed: named, not silently dropped and not proposed', async () => {
+    const w = setup();
+    w.script.findings = [];
+    w.denied.push({ target: 'api.prod.example.com:443', why: 'off-origin request', at: 'x' });
+    const r = await w.run();
+    assert.equal(r.code, EXIT.PASS);
+    assert.equal(w.proposals().length, 0);
+    assert.ok(r.data.warnings.some((m) => /network log/i.test(m) && /api\.prod\.example\.com:443/.test(m)));
+  });
+
+  test('of two refusals only the one in the page\'s log is proposed, and host case does not matter', async () => {
+    const w = setup();
+    w.script.findings = [];
+    w.script.networkLog = { seen: ['API.Prod.Example.com:443'] };
+    w.denied.push({ target: 'api.prod.example.com:443', why: 'off-origin request', at: 'x' }, { target: 'www.google.com:443', why: 'off-origin request', at: 'x' });
+    const r = await w.run();
+    assert.equal(r.code, EXIT.FAILED);
+    assert.equal(w.proposals().length, 1);
+    assert.match(w.proposals()[0].input.title, /api\.prod\.example\.com:443/);
+    assert.ok(r.data.warnings.some((m) => /network log/i.test(m) && /www\.google\.com:443/.test(m)));
+  });
+
+  test('a refusal that is not attributed never hides what the model itself reported', async () => {
+    const w = setup();
+    w.denied.push({ target: 'www.google.com:443', why: 'off-origin request', at: 'x' });
+    const r = await w.run();
+    assert.equal(r.code, EXIT.FAILED);
+    assert.equal(w.proposals().length, 1);
+    assert.match(w.proposals()[0].input.title, /Cart page throws/);
+  });
+});
+
+describe('launch explore: the page\'s own requests to other hosts, from its network log', () => {
+  // Found live: the page's off-origin requests are blocked by the browser server's origin setting (net::ERR_BLOCKED_BY_CLIENT) before the proxy sees them, so the proxy's list never held them.
+  const blockedHost = 'probe.example.org:443';
+
+  test('a host the page\'s log shows as blocked is proposed as an off-origin request, written by code, though the proxy refused nothing and the model reported nothing', async () => {
+    const w = setup();
+    w.script.findings = [];
+    w.script.networkLog = { seen: ['localhost:4173', blockedHost], blocked: [blockedHost] };
+    const r = await w.run();
+    assert.equal(r.code, EXIT.FAILED);
+    assert.equal(w.proposals().length, 1);
+    assert.match(w.proposals()[0].input.title, /probe\.example\.org:443/);
+    assert.equal(w.proposals()[0].origin, 'exploratory');
+  });
+
+  test('a host both blocked in the page\'s log and refused by the proxy is one proposal', async () => {
+    const w = setup();
+    w.script.findings = [];
+    w.script.networkLog = { seen: [blockedHost], blocked: [blockedHost] };
+    w.denied.push({ target: blockedHost, why: 'off-origin request', at: 'x' });
+    const r = await w.run();
+    assert.equal(r.code, EXIT.FAILED);
+    assert.equal(w.proposals().length, 1);
+  });
+
+  test('a session that never read the page\'s network log says so in a warning: what the page asked for may be missing from the findings', async () => {
+    const w = setup();
+    w.script.findings = [];
+    const r = await w.run();
+    assert.equal(r.code, EXIT.PASS);
+    assert.ok(r.data.warnings.some((m) => /did not read the page's network log/i.test(m)), JSON.stringify(r.data.warnings));
+  });
+
+  test('one that read it, and found nothing blocked, has no such warning', async () => {
+    const w = setup();
+    w.script.findings = [];
+    w.script.networkLog = { seen: ['localhost:4173'] };
+    const r = await w.run();
+    assert.equal(r.code, EXIT.PASS);
+    assert.ok(!r.data.warnings.some((m) => /did not read the page's network log/i.test(m)));
+  });
+
+  test('findings.json names what was blocked', async () => {
+    const w = setup();
+    w.script.findings = [];
+    w.script.networkLog = { seen: [blockedHost], blocked: [blockedHost] };
+    await w.run();
+    const f = JSON.parse(fs.readFileSync(path.join(path.dirname(argAfter(w.claudeCalls[0].args, '--mcp-config')), 'findings.json'), 'utf8'));
+    assert.deepEqual(f.refused, [blockedHost]);
+  });
+});
+
+describe('launch explore: an answer the CLI turned down before any hook ran', () => {
+  test('a StructuredOutput call the CLI refused (and then retried) does not fail the count proof', async () => {
+    const w = setup();
+    w.script = { ...w.script, refusedAnswers: 1 };
+    const r = await w.run();
+    assert.equal(r.code, EXIT.FAILED, JSON.stringify(r.data));
+    assert.equal(r.data.error, undefined);
+    assert.equal(w.plan().actions.length, 1, 'the finding was proposed');
+  });
+
+  test('but a missing hook decision for any other call still does', async () => {
+    const w = setup();
+    w.script = { ...w.script, refusedAnswers: 1, tools: 3, guardPre: 2 };
+    const r = await w.run();
+    assert.equal(r.code, EXIT.HARNESS);
+  });
+});
+
+describe('launch explore: the session\'s calls are kept for the person who has to find out what went wrong', () => {
+  test('session-tools.json in the run folder lists the calls in order, names only', async () => {
+    const w = setup();
+    const r = await w.run();
+    assert.equal(r.code, EXIT.FAILED);
+    const dir = path.dirname(argAfter(w.claudeCalls[0].args, '--mcp-config'));
+    const calls = JSON.parse(fs.readFileSync(path.join(dir, 'session-tools.json'), 'utf8'));
+    assert.deepEqual(calls.map((c) => c.name), ['mcp__playwright__browser_snapshot', 'mcp__playwright__browser_snapshot']);
+    assert.equal(fs.statSync(path.join(dir, 'session-tools.json')).mode & 0o077, 0);
+  });
+
+  test('a count mismatch fails the run with the calls named in the error', async () => {
+    const w = setup();
+    w.script = { ...w.script, tools: 3, guardPre: 2 };
+    const r = await w.run();
+    assert.equal(r.code, EXIT.HARNESS);
+    assert.match(r.data.error, /browser_snapshot/);
+  });
+});
+
+describe('launch explore: what a run says when its network log cannot be trusted to be whole', () => {
+  test('a page loaded or acted on after the last read of the log: a warning, because what came later was not seen', async () => {
+    const w = setup();
+    w.script.findings = [];
+    w.script.networkLog = { seen: ['localhost:4173'], nav: true };
+    const r = await w.run();
+    assert.equal(r.code, EXIT.PASS);
+    assert.ok(r.data.warnings.some((m) => /after it (last )?read the page's network log/i.test(m)), JSON.stringify(r.data.warnings));
+  });
+
+  test('a log longer than the hook records: a warning, because some hosts may be missing', async () => {
+    const w = setup();
+    w.script.findings = [];
+    w.script.networkLog = { seen: ['localhost:4173'], truncated: true };
+    const r = await w.run();
+    assert.ok(r.data.warnings.some((m) => /more requests than the run records|longer than/i.test(m)), JSON.stringify(r.data.warnings));
+  });
+
+  test('a refusal with no host and port in it (a malformed CONNECT, an Upgrade) is counted in a warning and in findings.json, not dropped without a trace', async () => {
+    const w = setup();
+    w.script.findings = [];
+    w.script.networkLog = { seen: ['localhost:4173'] };
+    w.denied.push({ target: '(not absolute)', why: 'x', at: 'x' }, { target: '(unknown)', why: 'upgrade', at: 'x' }, { target: 'not a host:port', why: 'x', at: 'x' }, { target: 'www.gstatic.com:443', why: 'x', at: 'x' });
+    const r = await w.run();
+    assert.equal(r.code, EXIT.PASS);
+    assert.ok(r.data.warnings.some((m) => /3 refusal\(s\) .*no host and port/i.test(m)), JSON.stringify(r.data.warnings));
+    assert.ok(!r.data.warnings.some((m) => m.includes('(not absolute)') || m.includes('not a host:port')), 'the raw text is not repeated');
+    const f = JSON.parse(fs.readFileSync(path.join(path.dirname(argAfter(w.claudeCalls[0].args, '--mcp-config')), 'findings.json'), 'utf8'));
+    assert.equal(f.refusedUnparsed, 3);
   });
 });
 

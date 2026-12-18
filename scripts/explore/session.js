@@ -104,6 +104,7 @@ function explorePrompt({ origin, startUrl, maxSteps, mode }) {
     acting,
     '',
     'Look for: errors in the console, requests that fail, links that lead to an error page, visible error messages, and pages that render broken or empty.',
+    'Before you answer, and after the last page you load or act on, read the page\'s network log with browser_network_requests, passing all set to true and no filter: that is where requests to other sites and failed requests are listed.',
     `Answer with JSON only: {"findings":[{"kind":"…","title":"…","url":"…","steps":["…"],"observed":"…","expected":"…","evidence":{"consoleErrors":["…"],"failedRequests":["…"]}}]}. "kind" is one of ${KINDS.join(', ')}.`,
     'A finding needs a short title (under 120 characters), the address of the page on this site, the steps that reproduce it (what you did, in order), what you saw, and what you expected. Report only what you saw. If you found nothing, answer {"findings":[]}.',
     'Do not include credentials, links to other sites, or markup in your answer.',
@@ -114,10 +115,20 @@ function explorePrompt({ origin, startUrl, maxSteps, mode }) {
 
 // The stream as the launcher uses it: how many tool calls the session made (counted from the stream itself, by the `tool_use` blocks; one message can hold several) and its result.
 // A line that is not a json object, or a stream with no result line, is not a usable stream.
+const MAX_CALLS_KEPT = 200;
+const ANSWER_TOOL = 'StructuredOutput';
+const oneLine = (v, n) => String(v === undefined || v === null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join(' ') : '');
 function parseStream(text) {
-  const bad = (error) => ({ ok: false, error, toolUses: null, session: null });
+  const bad = (error) => ({ ok: false, error, toolUses: null, hookedToolUses: null, calls: [], session: null });
   const seen = new Set();
+  const calls = []; // in order: { name, error }, where error is the one-line note of a result that was an error (a call the CLI turned down runs no hook), else null. Kept so a count mismatch can be explained
+  const byId = new Map();
   let count = 0;
+  // The CLI's own answer tool is checked by the CLI before any hook runs: a call of it that came back as an error (found live: "InputValidationError ... could not be parsed as JSON", then a retry that
+  // worked) never reached the hook, so the hook cannot have decided it. Only that tool is exempt, and only once per call: a browser call that errored still ran its hook first.
+  const answerIds = new Set();
+  let refusedAnswers = 0;
   let result = null;
   for (const line of String(text).split('\n')) {
     if (!line.trim()) continue;
@@ -129,20 +140,39 @@ function parseStream(text) {
         if (!block || block.type !== 'tool_use') continue;
         if (typeof block.id === 'string' && block.id) { if (seen.has(block.id)) continue; seen.add(block.id); }
         count += 1;
+        if (block.name === ANSWER_TOOL && typeof block.id === 'string' && block.id) answerIds.add(block.id);
+        if (calls.length < MAX_CALLS_KEPT) { const call = { name: oneLine(block.name, 80), error: null }; calls.push(call); if (typeof block.id === 'string' && block.id) byId.set(block.id, call); }
+      }
+    } else if (doc.type === 'user' && doc.message && Array.isArray(doc.message.content)) {
+      for (const block of doc.message.content) {
+        if (!block || block.type !== 'tool_result' || block.is_error !== true) continue;
+        const call = byId.get(block.tool_use_id);
+        if (call && call.error === null) call.error = oneLine(textOf(block.content), 160) || 'an error with no text';
+        if (answerIds.delete(block.tool_use_id)) refusedAnswers += 1;
       }
     } else if (doc.type === 'result') result = doc;
   }
   if (!result) return bad('the session\'s stream had no result: it did not finish');
-  return { ok: true, error: null, toolUses: count, session: parseSession(JSON.stringify(result)) };
+  return { ok: true, error: null, toolUses: count, hookedToolUses: count - refusedAnswers, calls, session: parseSession(JSON.stringify(result)) };
 }
 
 // The proof that the hook ran. `guard` is readGuardLog(dir): the hook's own count of the calls it decided. The session's count comes from its stream. They must be equal, nothing torn, no tripwire.
-function reconcile({ toolUses, guard }) {
+// What the session called, in a line: names with counts, and the first errors it was given. For the message of a count mismatch.
+function describeCalls(calls) {
+  if (!Array.isArray(calls) || !calls.length) return '';
+  const counts = new Map();
+  for (const c of calls) counts.set(c.name, (counts.get(c.name) || 0) + 1);
+  const names = [...counts].slice(0, 8).map(([n, k]) => (k > 1 ? `${n} x${k}` : n)).join(', ');
+  const errors = calls.filter((c) => c.error).slice(0, 2).map((c) => `${c.name}: ${c.error}`);
+  return ` (the session called: ${names}${errors.length ? `; errors it was given: ${errors.join(' | ')}` : ''})`;
+}
+
+function reconcile({ toolUses, guard, calls }) {
   // a session that made no tool call cannot be told from a site with nothing wrong: the browser server may not have started at all
   if (toolUses === 0) return { ok: false, reason: 'the session made no tool calls: a browser that did not start looks the same as a site with nothing wrong' };
   if (guard.torn > 0) return { ok: false, reason: `the guard log has ${guard.torn} unreadable line(s): the hook's record cannot be trusted` };
   if (guard.tripped) return { ok: false, reason: 'the session left the test environment (the guard\'s tripwire was tripped): its findings are not used' };
-  if (guard.pre !== toolUses) return { ok: false, reason: `the session made ${toolUses} tool call(s) and the hook decided ${guard.pre}: a hook that did not see every call may not have loaded` };
+  if (guard.pre !== toolUses) return { ok: false, reason: `the session made ${toolUses} tool call(s) and the hook decided ${guard.pre}: a hook that did not see every call may not have loaded${describeCalls(calls)}` };
   if (guard.pages < 1) return { ok: false, reason: 'no response showed a page on the test environment: the site may have been down or the browser unable to start, and a session that saw nothing cannot say nothing is wrong' };
   if (guard.post < 1) return { ok: false, reason: 'no tool call completed (the hook saw no response from the browser), so there is no sign that the browser worked' };
   return { ok: true };

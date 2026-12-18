@@ -155,7 +155,10 @@ bash scripts/run-autonomous.sh explore --config qa-config.json
 **Three layers keep it on the test environment**, so that no one of them has to be perfect:
 
 1. **The launcher's proxy.** The browser reaches the network only through a small filtering proxy the launcher starts, which forwards to the test environment's host and port and refuses everything else. This is the
-   boundary. Every refusal is reported as a finding (`off-origin-request`): a test build that calls a production host is exactly what you want to hear about.
+   boundary. A request the page makes to another host is usually blocked even earlier, inside the browser, by the browser server's own origin setting (`net::ERR_BLOCKED_BY_CLIENT`), and never reaches the proxy. Either way the
+   run reports it, by code, from **the page's own network log** (the session is asked to read it whole after the last page it loads, and the hook denies a read that is not `all: true` or that carries a filter; only the request lines at the top of the response are read, because the sections after them carry text the page wrote): each other host the log shows as blocked is proposed as an `off-origin-request` finding, so a test build that calls a production host is
+   what you hear about. The browser's own background requests (autofill, updates, connectivity checks) also reach the proxy and are refused, but they are not in the page's log: they are named in a warning and in `findings.json` (`refusedUnattributed`),
+   never proposed. A run says so in a warning when it cannot be sure it saw everything the page asked for: the session never read the log, a page was loaded, waited on, gone back on or acted on after its last read (a call that failed counts), the log was longer than the hook records (2000 hosts), or a refusal had no host and port to attribute (counted in `findings.json`).
 2. **A hook on every tool call** (`hooks/explore-guard.sh`, loaded from a generated `--settings` file): it denies a tool outside the allowlist for the mode, a URL that is not exactly the test origin, a production
    pattern match, a file-writing argument, a submit or a password-looking field, and the call after `maxSteps`. It fails closed.
 3. **A tripwire.** After each response the hook checks the page's own URL; a page that landed elsewhere trips a wire and every later call is denied.
@@ -252,6 +255,10 @@ A halt is written to the audit log. Clearing the switch does not resume a halted
    - Chromium, started with `--proxy-bypass '<-loopback>'`, really sends `localhost` through the proxy: point the test environment at a page that links to another host and expect an `off-origin-request` finding, and no request to it;
    - the browser's `--config` file with `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` is honoured, because WebRTC's UDP does not go through an HTTP proxy;
    - the browser build `QA_PLAYWRIGHT_VERSION` installs is the one `@playwright/mcp@0.0.87` launches (a mismatch makes the session unable to start a browser: the run fails with "no response showed a page").
+
+   **Shown live on 2026-12-17** (one machine, `claude` 2.1.294, `@playwright/mcp@0.0.87`, Closet's local build, then a copy of it with two requests to other hosts injected; details in [phase-5-design.md](./phase-5-design.md), "The first live runs"):
+   stream-json with `--verbose`; `--tools ""` with `--allowedTools mcp__…` leaving only the browser tools and the CLI's own answer tool; the `--settings` hooks loading and firing for every call (the hook's count matched the stream's); `structured_output` on the result line;
+   the pinned browser build starting; and an injected off-origin request found and proposed. **Not yet shown:** that `localhost` itself goes through the proxy (the `<-loopback>` bypass), that the WebRTC switch holds, whether `--max-turns` is enforced, and a real Actions run.
 
 ## Limits
 

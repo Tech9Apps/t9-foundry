@@ -15,7 +15,7 @@ function buildSettings({ harness, configPath, dir }) {
     matcher: '.*',
     hooks: [{ type: 'command', command: `env QA_AUTONOMOUS=1 QA_EXPLORE=1 QA_EXPLORE_DIR=${quote(dir)} QA_EXPLORE_CONFIG=${quote(configPath)} bash ${quote(path.join(harness, 'hooks', 'explore-guard.sh'))} ${phase}`, timeout: 10 }],
   });
-  return { hooks: { PreToolUse: [hook('pre')], PostToolUse: [hook('post')] } };
+  return { hooks: { PreToolUse: [hook('pre')], PostToolUse: [hook('post')], PostToolUseFailure: [hook('fail')] } };
 }
 
 // A new file, readable by its owner only, never over a link or something that is already there.
