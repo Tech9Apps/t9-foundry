@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse and PostToolUse hook of the EXPLORATORY session (docs/phase-5-design.md, "The guard"): `explore-guard.sh pre|post`. Generated into the session's --settings file by
+# PreToolUse, PostToolUse and PostToolUseFailure hook of the EXPLORATORY session (docs/phase-5-design.md, "The guard"): `explore-guard.sh pre|post|fail`. Generated into the session's --settings file by
 # scripts/explore/settings.js, which sets QA_AUTONOMOUS, QA_EXPLORE, QA_EXPLORE_DIR and QA_EXPLORE_CONFIG on the command itself. Outside an exploratory run it does nothing.
 # It fails closed: no node, a reader that crashed or answered nothing, all deny (pre) or trip the wire (post). Exit code 2 surfaces the reason to Claude, as prod-guard.sh does.
 
@@ -18,6 +18,10 @@ trip() { # the post hook could not do its job: leave the wire tripped, so every 
 }
 
 NODE_BIN=$(command -v node || true)
+if [ "$PHASE" = "fail" ]; then # a failed call: mark the page as possibly changed, nothing else; it cannot deny and there is nothing to trip
+  [ -n "$NODE_BIN" ] && printf '%s' "$INPUT" | "$NODE_BIN" "$HOOK_DIR/lib/explore-guard.js" fail >/dev/null 2>&1
+  exit 0
+fi
 if [ -z "$NODE_BIN" ]; then
   if [ "$PHASE" = "post" ]; then trip "node is not installed: the result of a tool call could not be checked"; exit 0; fi
   echo "BLOCKED by the exploratory guard: node is not installed, so this call cannot be checked. The guard fails closed."

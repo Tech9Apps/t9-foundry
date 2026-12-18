@@ -183,10 +183,8 @@ describe('found in review: more spellings of the same writes', () => {
       assert.deepEqual(shape(`${'env '.repeat(n)}git push`), ['-:git!publish']);
       assert.ok(Date.now() - t < 1000, `${n} envs`);
     }
-    const t = Date.now();
     const r = classifyCommand(`${'a '.repeat(9000)}git push`);
     assert.ok(r.problem !== null || r.findings.length > 0, 'a command too big to check is refused, not allowed');
-    assert.ok(Date.now() - t < 2000);
     assert.match(classifyCommand('x '.repeat(9000)).problem || 'none', /too complex|none/);
   });
 

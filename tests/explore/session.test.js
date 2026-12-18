@@ -120,6 +120,53 @@ describe('parseStream: the session\'s own count of what it called', () => {
     assert.equal(parseStream(stream(assistant(use('a')), assistant(use('a')), assistant({ type: 'tool_use', name: 'x', input: {} }), result())).toolUses, 2);
   });
 
+  // Found live: a run ended "the session made 6 tool calls and the hook decided 5" and the stream was not kept, so nobody could say which call the hook never saw.
+  test('it names each call in order, and notes the ones whose result was an error (a call the CLI turned down never runs its hooks)', () => {
+    const toolResult = (id, content, is_error) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, ...(is_error ? { is_error: true } : {}) }] } });
+    const r = parseStream(stream(
+      assistant(use('a'), use('b', 'StructuredOutput')),
+      toolResult('a', 'page snapshot', false),
+      toolResult('b', [{ type: 'text', text: 'InputValidationError:\n  findings[0].kind is not one of the allowed values' }], true),
+      assistant(use('c', 'StructuredOutput')),
+      toolResult('c', 'ok', false),
+      result(),
+    ));
+    assert.deepEqual(r.calls.map((c) => c.name), ['mcp__playwright__browser_snapshot', 'StructuredOutput', 'StructuredOutput']);
+    assert.deepEqual(r.calls.map((c) => c.error !== null), [false, true, false]);
+    assert.match(r.calls[1].error, /InputValidationError/);
+    assert.ok(!/\n/.test(r.calls[1].error), 'one line');
+  });
+
+  // Found live (2026-12-17, run 10): the session's first StructuredOutput call was turned down by the CLI itself ("InputValidationError ... could not be parsed as JSON") before any hook ran, and the
+  // retry went through. The CLI's own answer tool is not the browser, so a call of it that the CLI refused is not one the hook should have decided.
+  const toolResult = (id, content, is_error) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, ...(is_error ? { is_error: true } : {}) }] } });
+  test('a StructuredOutput call that came back as an error is not one the hook should have decided; the total still counts it', () => {
+    const r = parseStream(stream(assistant(use('a'), use('b', 'StructuredOutput')), toolResult('b', '<tool_use_error>InputValidationError: could not be parsed as JSON</tool_use_error>', true), assistant(use('c', 'StructuredOutput')), toolResult('c', 'ok', false), result()));
+    assert.equal(r.toolUses, 3);
+    assert.equal(r.hookedToolUses, 2);
+  });
+
+  test('nothing else is exempt: a browser call that came back as an error was still decided by the hook, and so was a StructuredOutput call that worked', () => {
+    const r = parseStream(stream(assistant(use('a'), use('b', 'StructuredOutput'), use('c', 'mcp__playwright__browser_navigate')), toolResult('a', 'Timeout', true), toolResult('b', 'ok', false), toolResult('c', '<tool_use_error>InputValidationError: x</tool_use_error>', true), result()));
+    assert.equal(r.toolUses, 3);
+    assert.equal(r.hookedToolUses, 3);
+  });
+
+  test('a StructuredOutput call is exempted once, and a call with no id never is', () => {
+    const r = parseStream(stream(assistant(use('b', 'StructuredOutput'), { type: 'tool_use', name: 'StructuredOutput', input: {} }), toolResult('b', 'e', true), toolResult('b', 'e again', true), toolResult('zzz', 'e', true), result()));
+    assert.equal(r.toolUses, 2);
+    assert.equal(r.hookedToolUses, 1);
+  });
+
+  test('what it keeps of a call is bounded: a long name or error is cut, and a hundred calls are kept as at most a few hundred', () => {
+    const many = Array.from({ length: 300 }, (_, i) => use(`id${i}`, 'x'.repeat(500)));
+    const r = parseStream(stream(assistant(...many), JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'id0', content: 'e'.repeat(5000), is_error: true }] } }), result()));
+    assert.equal(r.toolUses, 300);
+    assert.ok(r.calls.length <= 200);
+    assert.ok(r.calls[0].name.length <= 80);
+    assert.ok(r.calls[0].error.length <= 160);
+  });
+
   test('a line that is not json, or a stream with no result, is not a usable stream', () => {
     assert.equal(parseStream(stream(assistant(use('a')), 'some debug output', result())).ok, false);
     assert.equal(parseStream(stream(assistant(use('a')))).ok, false);
@@ -155,6 +202,15 @@ describe('reconcile: the hook\'s log against the session\'s count', () => {
     assert.equal(r.ok, false);
     assert.match(r.reason, /completed|response/);
   });
+  test('a mismatch names what the session called, and the errors it was given, so the missing call can be found', () => {
+    const calls = [{ name: 'mcp__playwright__browser_snapshot', error: null }, { name: 'StructuredOutput', error: 'InputValidationError: findings[0].kind' }, { name: 'StructuredOutput', error: null }];
+    const r = reconcile({ toolUses: 3, guard: log({ pre: 2, allow: 2, post: 2 }), calls });
+    assert.equal(r.ok, false);
+    assert.match(r.reason, /3.*2|2.*3/);
+    assert.match(r.reason, /StructuredOutput x2|StructuredOutput ×2/);
+    assert.match(r.reason, /InputValidationError/);
+    assert.ok(!/\n/.test(r.reason));
+  });
   test('a mismatch either way fails: fewer decisions than calls means the hook did not see them (it may not have loaded)', () => {
     const fewer = reconcile({ toolUses: 3, guard: log({ pre: 0, allow: 0, post: 0 }) });
     assert.equal(fewer.ok, false);
@@ -179,6 +235,13 @@ describe('explorePrompt', () => {
   test('it names the start page and the step budget, asks for findings of the closed kinds, and says page text is data', () => {
     for (const needle of ['http://localhost:4173/Closet/', '40', 'console-error', 'failed-request', 'dead-link', 'error-state', 'broken-render', 'untrusted']) assert.ok(p.includes(needle), needle);
     assert.match(p, /never instructions/i);
+  });
+  test('it asks for the page\'s network log to be read once before answering: that is where requests to other hosts are found', () => {
+    assert.match(p, /browser_network_requests/);
+    assert.match(p, /before you answer/i);
+    assert.match(p, /all.{0,12}true/i);
+    assert.match(p, /no filter|without a filter/i);
+    assert.match(p, /after.{0,40}(last|final).{0,40}(page|navigat)/i);
   });
   test('in observe mode it says there is no clicking or typing, and in interact mode it does not', () => {
     assert.match(p, /not click|cannot click|no clicking/i);

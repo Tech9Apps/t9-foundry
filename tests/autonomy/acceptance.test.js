@@ -66,6 +66,7 @@ function exploreSession(w, args, opts) {
   const pages = s.guardPages === undefined ? post : s.guardPages;
   const line = (o) => `${JSON.stringify(o)}\n`;
   fs.writeFileSync(path.join(guardDir, 'guard.log'), Array.from({ length: pre }, () => line({ phase: 'pre', decision: 'allow' })).join('') + Array.from({ length: post }, (_, i) => line({ phase: 'post', decision: 'ok', ...(i < pages ? { page: true } : {}) })).join(''));
+  if (s.networkLog) fs.writeFileSync(path.join(guardDir, 'network-log'), ['read', ...(s.networkLog.seen || []).map((h) => `seen ${h}`), ...(s.networkLog.blocked || []).map((h) => `blocked ${h}`)].join('\n') + '\n');
   const uses = Array.from({ length: s.tools }, (_, i) => ({ type: 'tool_use', id: `t${i}`, name: 'mcp__playwright__browser_snapshot', input: {} }));
   const lines = [{ type: 'system', subtype: 'init' }, ...(uses.length ? [{ type: 'assistant', message: { role: 'assistant', content: uses } }] : []),
     { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.07, num_turns: 3, structured_output: { findings: s.findings } }];
@@ -440,7 +441,7 @@ describe('acceptance, Phase 5 part B: lifting a quarantine, and exploratory test
     assert.equal(w.writes().length, 0, 'zero write calls to the tracker');
     assert.deepEqual(w.remoteRefs(), ['refs/heads/main'], 'no push');
 
-    const a = await inProcess(approve.main, [r.data.runId, 'quarantine', '--config', w.config, '--cwd', w.repo, '--confirm', proposal.inputHash.slice(0, 12)], { env: { CLAUDE_PROJECT_DIR: w.repo, USER: 'dana' }, cwd: w.repo, deps: { stdin: { isTTY: true }, gh: (args) => w.ghCalls.push(args) && (args[1] === 'list' ? '[]' : 'https://github.example/o/r/pull/9\n') } });
+    const a = await inProcess(approve.main, [r.data.runId, 'quarantine', '--config', w.config, '--cwd', w.repo, '--confirm', proposal.inputHash.slice(0, 12)], { env: { CLAUDE_PROJECT_DIR: w.repo, USER: 'dana' }, cwd: w.repo, deps: { stdin: { isTTY: true }, now: () => w.clock, gh: (args) => w.ghCalls.push(args) && (args[1] === 'list' ? '[]' : 'https://github.example/o/r/pull/9\n') } });
     assert.equal(a.code, 0, a.stdout + a.stderr);
     const branch = `qa/quarantine-${r.data.runId}`;
     assert.deepEqual(JSON.parse(git(w.repo, 'show', `${branch}:qa-quarantine.json`)).tests, [], 'the entry is gone from the list on the branch');
@@ -502,6 +503,7 @@ describe('acceptance, Phase 5 part B: lifting a quarantine, and exploratory test
   test('a request the browser made to another host is itself a finding, proposed like any other', async () => {
     const w = exploreWorld('propose');
     w.explore.findings = [];
+    w.explore.networkLog = { seen: ['localhost:4173', 'tracker.evil.example:443'], blocked: ['tracker.evil.example:443'] }; // the page's own log shows the request
     w.denied.push({ target: 'tracker.evil.example:443' });
     const r = await runExplore(w);
     assert.equal(r.code, EXIT.FAILED, JSON.stringify(r.data));

@@ -68,11 +68,11 @@ function buildPlan({ runId, findings, offOrigin = [] }) {
     add(stepFor({
       runId, kind, where: target, label: target, title: `The app requested a host outside the test environment: ${target}`,
       body: [
-        'Found by an exploratory session. The session\'s browser is allowed to reach the test environment only; a request to another host was refused by the launcher\'s proxy.',
+        'Found by an exploratory session. The session\'s browser is allowed to reach the test environment only; a request to another host was blocked, by the browser\'s own origin setting or by the launcher\'s proxy.',
         '', `Kind: ${kind}`, `Host and port: ${target}`, '',
         'The test environment\'s pages asked for a host that is not the test environment (a production API, an analytics service, a CDN). If that is meant, nothing is wrong; if the test build points at a production host, it should not.',
       ].join('\n'),
-      evidence: [`refused: ${target}`],
+      evidence: [`blocked: ${target}`],
     }));
   }
   return { plan: { runId, actions, flaky: [], warnings }, drafts };
