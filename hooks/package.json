@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "Not a package. Makes Node read these hooks as CommonJS even when the harness is checked out inside a project whose own package.json says \"type\": \"module\" (tests/autonomy/esm-host.test.js).",
+  "type": "commonjs"
+}
