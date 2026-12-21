@@ -134,3 +134,9 @@ wrapper_project() { # a project with a ledger and nothing else: enough for the l
   [ "$status" -eq 0 ]
   [[ "$output" =~ "# fail 0" ]]
 }
+
+@test "the harness runs as CommonJS even when it is checked out inside a project that is an ES module (the first real Actions run died on this)" {
+  run node_tests esm-host.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}

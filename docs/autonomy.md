@@ -216,7 +216,9 @@ not look in the tracker, so a defect still open is proposed again each week; app
 - **The run ledger** (cooldowns, budget history, what was filed) is kept between runs with the Actions cache, restored before the run and saved after it **even when the run failed**.
   All the ledger-keeping workflows share one key prefix; two runs that overlap each save their own copy and the later one is the one restored, so the other's records can be missing. The tracker's search and the
   open-pull-request check still stop a duplicate bug or pull request; a cooldown or a budget total may not see the lost run.
-- The harness is checked out into `.qa-harness/` inside the workspace. If your test runner scans the whole repository for specs (Playwright's default `testDir` can), point it at your tests'
+- The harness is checked out into `.qa-harness/` inside the workspace, and Node reads each `.js` file's module type from the nearest `package.json` above it. The harness's `scripts/package.json` and `hooks/package.json` say `"type": "commonjs"` so a project of
+  `"type": "module"` (most Vite and modern React apps) does not turn the harness into ES modules. (They are not at the repository root: that would stop Node detecting the ESM syntax of the TypeScript templates, which the guard tests rely on.) Without it, the first real GitHub Actions run, on exactly such an app, crashed in `launch.js` with "require is not defined in ES module scope" before doing anything
+  (`tests/autonomy/esm-host.test.js` now checks this). If your test runner scans the whole repository for specs (Playwright's default `testDir` can), point it at your tests'
   folder so it does not pick up the harness's own files.
 - The install steps (`npm ci`, `setup-node`) and the fork step (`npx playwright test`) assume a Node project with Playwright; edit them for another stack.
 - Exit 3 (halted) and 4 (refused) end the job green with a notice; any other non-zero exit fails it.
