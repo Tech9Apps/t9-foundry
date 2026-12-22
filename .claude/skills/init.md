@@ -302,6 +302,8 @@ After ticket source and repo are configured, write the remaining fields from Pha
 - `analysisDir: "./analysis"`
 - `e2eTestsPath`: set to `{testFramework.testDir}` if a framework was configured; leave unset otherwise
 
+**ledger** — always write `ledger: { "dir": ".qa-ledger" }`, unless the config already has a `ledger` block (keep that one as it is). `scripts/run-autonomous.sh` refuses to start without it (exit 2), and the CI templates keep and upload `.qa-ledger`. It also turns the run ledger on for runs started by hand: they are recorded in that gitignored folder. It sets no limits (that is the separate `budget` block, which `/init` does not write).
+
 **autonomy** — do NOT write an `autonomy` block. Autonomous runs (`scripts/run-autonomous.sh`, see `docs/autonomy.md`) treat a missing block as `propose` for every action, which writes nothing remote. A project opts in to `auto`, one action at a time, with `/reconfigure` after it has read the proposals for a while.
 
 **triage.quarantine** and **explore** — do NOT write a `triage.quarantine` block and do NOT write an `explore` block. Each turns a Phase 5 part on by existing (the flaky-test quarantine policy; the exploratory browser session), so neither belongs in a first configuration. `/reconfigure` writes them, after the engineer has chosen the numbers or the mode (`interact` needs `disposableData: true`); see `docs/autonomy.md`.
