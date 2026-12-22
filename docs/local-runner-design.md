@@ -1,6 +1,6 @@
 # Running the model stage on a signed-in machine: design note and what the first real Actions runs showed
 
-**Status:** decided 2026-12-21 and proven on one workflow (`qa-explore.yml`); the shipped templates are **not yet parameterised** for it (see [What would be built](#what-would-be-built)). This amends decision 3 of [v2-plan.md](./v2-plan.md) ("GitHub Actions only") for the model stage only. The operator's view is in [autonomy.md](./autonomy.md#the-model-on-your-own-machine-a-self-hosted-runner).
+**Status:** decided 2026-12-21 and proven on one workflow (`qa-explore.yml`); the exploratory template now has a derived local-runner variant (see [What would be built](#what-would-be-built)). This amends decision 3 of [v2-plan.md](./v2-plan.md) ("GitHub Actions only") for the model stage only. The operator's view is in [autonomy.md](./autonomy.md#the-model-on-your-own-machine-a-self-hosted-runner).
 
 ## The gap
 
@@ -51,11 +51,11 @@ Edits the owner's copy made (they are the whole difference, and each is marked i
 
 ## What would be built
 
-Not in this change; each needs its own go:
+Item 1 is built; the others each need their own go:
 
-1. A template variant (or an input) for `runs-on`, the version check in place of the CLI install, and no model secret, for all four workflows, with `templates.test.js` checking the variant as it checks the others.
+1. **Built** (`scripts/autonomy/localize-workflow.js`, checked by `tests/autonomy/local-runner.test.js`): the variant is derived from the shipped template rather than kept as a second copy, so it cannot drift, and the tests check line for line that the only differences are the listed ones; the finished text is checked too (only `workflow_dispatch`, every job self-hosted, no model key). It is offered for **`qa-explore.yml` only**, narrower than first proposed. The pull-request and ticket workflows (`qa-on-pr.yml`, `qa-on-ticket.yml`) start on events other people can cause, which on a self-hosted runner means running their text on the owner's machine. The nightly workflow's (`qa-nightly.yml`) git step writes the runner's global git config (the owner's git identity and an auth header, left in `~/.gitconfig`), which a hosted runner throws away and a personal machine keeps (an independent review found this). It adds no steps that build and start the app; that stays the project's own.
 2. Whether to keep the dropped finding's text, redacted, in the audit log (open question 1).
-3. The nightly, ticket and PR workflows on a runner: they need a tracker token scoped to the sandbox and push rights. Whether the `v2.0.0` tag waits for a live run of them is not decided (the plan says to tag when the acceptance scenario is green, which it is against mocks).
+3. The nightly, ticket and PR workflows on a runner: they need a tracker token scoped to the sandbox and push rights, and the nightly one also needs its git step to use a per-job config before the variant can offer it. Whether the `v2.0.0` tag waits for a live run of them is not decided (the plan says to tag when the acceptance scenario is green, which it is against mocks).
 
 ## Open questions
 

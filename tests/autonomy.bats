@@ -140,3 +140,9 @@ wrapper_project() { # a project with a ledger and nothing else: enough for the l
   [ "$status" -eq 0 ]
   [[ "$output" =~ "# fail 0" ]]
 }
+
+@test "the local-runner variant of the exploratory workflow is derived from the shipped template, refuses the others, and keeps every safety property of the template" {
+  run node_tests local-runner.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
