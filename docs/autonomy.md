@@ -4,10 +4,10 @@ An autonomous run is a QA run nobody starts by hand: a nightly schedule, a ticke
 failures, and then does only what you have **explicitly allowed it to write**. This page is the operator's guide. The reasoning behind it is in
 [phase-4-design.md](./phase-4-design.md) (tiers, launcher, CI) and [phase-5-design.md](./phase-5-design.md) (quarantine, change-driven coverage, exploratory testing); the production protections it rests on are in [prod-safety.md](./prod-safety.md).
 
-> **Status.** Everything here is verified against mocks and a fake `claude` only (the acceptance scenario, `tests/autonomy/acceptance.test.js`, parts A and B).
-> Nothing has been run against a real tracker, a live model session, a real browser or GitHub Actions in autonomous mode. The exploratory stage in particular has never driven a
-> real browser: it is off until the project writes an `explore` block, and its live checks are listed below. Before you turn any action to `auto`, or turn exploration on, on a real
-> project, do the [first live run](#before-you-turn-anything-to-auto).
+> **Status.** Almost everything here is verified against mocks and a fake `claude`: the acceptance scenario (`tests/autonomy/acceptance.test.js`, parts A and B) has not run against a real tracker or on a real runner.
+> What has run live: the exploratory stage, driving a real browser with a real model session on one machine (2026-12-17), and the `qa-explore.yml` workflow on GitHub Actions, on a self-hosted runner (three runs, 2026-12-21; see
+> [the model on your own machine](#the-model-on-your-own-machine-a-self-hosted-runner)). The nightly, ticket and pull-request workflows have never run on GitHub Actions, and no autonomous run has touched a real tracker. Exploration is off until the project
+> writes an `explore` block, and its live checks are listed below. Before you turn any action to `auto`, or turn exploration on, on a real project, do the [first live run](#before-you-turn-anything-to-auto).
 
 ## The one idea: tiers
 
@@ -186,7 +186,7 @@ not look in the tracker, so a defect still open is proposed again each week; app
 ## Setting it up in CI
 
 `/setup-ci` offers four workflows from `templates/ci/`: `qa-nightly.yml`, `qa-on-ticket.yml`, `qa-on-pr.yml` and `qa-explore.yml` (the last is [its own section](#exploratory-testing)). They are checked as text, as parsed YAML, and by running their shell steps
-(`tests/autonomy/templates.test.js`); **they have not been run on GitHub Actions**, so the first run of each is a test of the workflow itself.
+(`tests/autonomy/templates.test.js`); **only `qa-explore.yml` has been run on GitHub Actions** (and on a self-hosted runner, with edits), so the first run of each of the other three is a test of the workflow itself. That first run of `qa-explore.yml` found a real defect (the harness crashed inside an ES-module project; fixed in PR #33), which the text checks could not.
 
 - **`qa-config.json` must be in the checkout.** The workflows run `--config "$GITHUB_WORKSPACE/qa-config.json"`, and the harness's own `.gitignore` ignores that file, so a project that
   runs in CI commits its own (it holds names of environment variables, never values; check it before you commit it). Set `codeRepository.localPath` to `.` there, and set
@@ -222,6 +222,20 @@ not look in the tracker, so a defect still open is proposed again each week; app
   folder so it does not pick up the harness's own files.
 - The install steps (`npm ci`, `setup-node`) and the fork step (`npx playwright test`) assume a Node project with Playwright; edit them for another stack.
 - Exit 3 (halted) and 4 (refused) end the job green with a notice; any other non-zero exit fails it.
+
+## The model on your own machine: a self-hosted runner
+
+The templates pass `ANTHROPIC_API_KEY` to the run step, a separate console account that no design decision had chosen ([the reasoning and the other options](./local-runner-design.md)). If you would rather the model stage use only the Claude account you already sign in to, run it on **a machine where you are signed in to `claude`**: a self-hosted GitHub runner started by hand. The run then holds no model credential in GitHub at all.
+
+What the proven variant (`qa-explore.yml`) changes from the shipped template (most edits are marked in the file): `runs-on: [self-hosted, macOS, qa-local]`; a step that **checks** the signed-in `claude` reports `QA_CLAUDE_CLI_VERSION` instead of installing one over yours; no `ANTHROPIC_API_KEY`; `playwright install` without `--with-deps`; steps that build and serve the app on the runner and stop the server afterwards; no schedule, a person dispatches it. **The shipped templates are not parameterised for this yet**, so today it is a hand edit.
+
+- **Register the runner to one private repository with no other collaborators, and never to a public one.** A runner runs the repository's workflows as you, with your login; a pull request from a stranger on a public repository would run on your machine. Give the workflow `workflow_dispatch` only.
+- **Start it by hand in a normal terminal (`./run.sh`), from a shell where `claude` resolves** (the runner records `PATH` when you configure it). Running it as a background service was not tried; the login is in your keychain, which a service may not read.
+- Anyone who can push a branch to that repository can edit the workflow and run it on your machine (a `workflow_dispatch`-only workflow can still be dispatched from a branch): keep write access to yourself.
+- The run installs and builds the project (`npm ci`, `npm run build`), which runs the project's install scripts as you.
+- If `ANTHROPIC_API_KEY` is set in the shell that starts the runner, `claude` may use it in place of your login and bill that account instead: unset it first.
+- It uses your plan's limits, and only runs while it is running and the machine is awake. The configured cost cap limits one session.
+- What the three runs showed, and what they did not, is in [local-runner-design.md](./local-runner-design.md): the setup steps, a clean exploratory run, and an injected run that found both seeded off-origin hosts and wrote two pending proposals, nothing filed.
 
 ## Stopping everything: the kill switch
 
@@ -260,7 +274,9 @@ A halt is written to the audit log. Clearing the switch does not resume a halted
 
    **Shown live on 2026-12-17** (one machine, `claude` 2.1.294, `@playwright/mcp@0.0.87`, Closet's local build, then a copy of it with two requests to other hosts injected; details in [phase-5-design.md](./phase-5-design.md), "The first live runs"):
    stream-json with `--verbose`; `--tools ""` with `--allowedTools mcp__…` leaving only the browser tools and the CLI's own answer tool; the `--settings` hooks loading and firing for every call (the hook's count matched the stream's); `structured_output` on the result line;
-   the pinned browser build starting; and an injected off-origin request found and proposed. **Not yet shown:** that `localhost` itself goes through the proxy (the `<-loopback>` bypass), that the WebRTC switch holds, whether `--max-turns` is enforced, and a real Actions run.
+   the pinned browser build starting; and an injected off-origin request found and proposed. **Not yet shown:** that `localhost` itself goes through the proxy (the `<-loopback>` bypass), that the WebRTC switch holds, and whether `--max-turns` is enforced.
+
+   **Shown on GitHub Actions on 2026-12-21** (a self-hosted macOS runner, `qa-explore.yml` with the edits above, harness pinned to a full commit): a clean run (5 tool calls, no findings, the proof held, artifact and ledger cache saved) and, on a branch with two requests to other hosts injected, both hosts found and two pending proposals written with `audit.jsonl` in the artifact; nothing was filed. The first run of the three failed on the CommonJS defect above. Still **not shown on a runner**: the nightly, ticket and pull-request workflows, a tracker write, and the WebRTC and `--max-turns` items.
 
 ## Limits
 

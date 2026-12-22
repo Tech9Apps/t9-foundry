@@ -225,7 +225,7 @@ bash scripts/run-autonomous.sh nightly --dry-run     # try it: every auto behave
 ```
 
 `/setup-ci` installs the workflows (`templates/ci/`). `.qa-halt`, `QA_KILL=1` or the `QA_HALT` repository variable stop everything, including a run in flight.
-It is verified against mocks only: read [`docs/autonomy.md`](docs/autonomy.md), including "Before you turn anything to `auto`", first.
+It is verified against mocks, except the exploratory workflow (`qa-explore.yml`), which has run on GitHub Actions on a self-hosted runner (the status at the top of `docs/autonomy.md` says what has and has not been shown): read [`docs/autonomy.md`](docs/autonomy.md), including "Before you turn anything to `auto`", first.
 
 Three more parts build on it, each off until the project turns it on:
 
@@ -328,6 +328,7 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
     ├── resume-guard-design.md  # Proposed: a retry after an unknown outcome waits out a lagging listing
     ├── phase-4-design.md       # Autonomy tiers, tier-gate hook, kill switch, launcher, CI triggers: design and what changed
     ├── phase-5-design.md       # Quarantine, change-driven coverage, exploratory testing: design and what changed
+    ├── local-runner-design.md  # Running the model stage on a signed-in machine (self-hosted runner) and what the first real Actions runs showed
     └── model-routing-design.md # Proposed: choosing a model per stage to spend fewer tokens
 ```
 
