@@ -8,7 +8,7 @@
 //                                [--source T] [--base-url U] [--timeout-ms N]
 //
 // plan.json is what scripts/triage/plan.js wrote. The steps that write are file-bug, file-regression (fileBug) and comment-existing (postResults and fileBug: the
-// stricter governs). A step runs only when its effective tier is `auto`; the others are reported as skipped (`propose` is for propose.js). Before each write the
+// stricter governs), and post-report (postResults: the run summary on its ticket, a one-step plan the launcher writes). A step runs only when its effective tier is `auto`; the others are reported as skipped (`propose` is for propose.js). Before each write the
 // script asks the same questions the tier gate asks of a command and that it cannot ask of a script (lib/may-write.js): the kill switch, the inline boundary, the
 // tier. A plan that contradicts itself (a comment whose target is not the report the plan found, a key that is not this fingerprint's for this run) is refused
 // step by step. A bug's text comes from DIR/<fingerprint token>.json, as for propose.js; a step with no usable draft is skipped with the reason. Every write is
@@ -20,7 +20,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { usage, readJson, jsonPrinter, parseFlags } = require('../lib/cli');
-const { runPart } = require('../lib/ids');
+const { runPart, reportKey } = require('../lib/ids');
 const { connect, CONNECT_FLAGS } = require('../tracker/lib/connect');
 const { runOnce } = require('../tracker/lib/once');
 const { enabledLedger } = require('../ledger/lib/enable');
@@ -38,10 +38,18 @@ const FLAGS = {
   '--ledger-dir': { key: 'ledgerDir' },
   '--tier': { key: 'tier', list: true },
   '--dry-run': { key: 'dryRun', set: true },
+  '--report': { key: 'report', set: true },
 };
 
 // A plan is input, and input can be wrong or forged. What act.js is about to write must agree with what the plan says it found.
-function contradiction(action, runId) {
+function contradiction(action, runId, ticket) {
+  if (action.step === 'post-report') {
+    const c = action.commentInput;
+    if (!c || typeof c !== 'object') return 'a report step with no comment input';
+    if (typeof ticket !== 'string' || String(c.id) !== ticket) return 'the summary is not for the ticket the plan names';
+    if (c.idempotencyKey !== reportKey(runId, ticket)) return 'the summary\'s key is not this run\'s for this ticket';
+    return null;
+  }
   const run = runPart(runId);
   if (!FINGERPRINT.test(String(action.fingerprint)) || !TOKEN.test(String(action.token))) return 'the step has no fingerprint and fingerprint token of the kind plan.js makes';
   if (action.step === 'comment-existing') {
@@ -58,7 +66,7 @@ function contradiction(action, runId) {
 
 const hashOf = (op, key) => crypto.createHash('sha256').update(`${op}\n${key}`).digest('hex').slice(0, 16);
 
-async function act({ plan, ledger, adapter, guard, drafts = {}, warn = () => {} }) {
+async function act({ plan, ledger, adapter, guard, drafts = {}, report = false, warn = () => {} }) {
   const runId = checkRunId(plan.runId);
   if (!Array.isArray(plan.actions) || plan.actions.some((a) => !a || typeof a !== 'object' || Array.isArray(a) || typeof a.step !== 'string')) throw usage('the plan has an action that is not an object with a step');
   const out = { runId, done: [], skipped: [], refused: [], failed: [], halted: false };
@@ -68,13 +76,15 @@ async function act({ plan, ledger, adapter, guard, drafts = {}, warn = () => {} 
   for (const action of plan.actions) {
     const op = own(STEP_OP, action.step);
     if (!op) continue; // a step that writes nothing to the tracker
+    // a triage plan lies in the results folder, which the tests can write to: a summary is taken only from the launcher's own plan (--report)
+    if (action.step === 'post-report' && !report) { out.refused.push({ step: action.step, code: 'PLAN', reason: 'a summary is posted only from the launcher\'s own plan' }); continue; }
     const actions = own(STEP_ACTIONS, action.step);
     const about = { step: action.step, token: action.token };
     const tier = strictest(actions.map((a) => guard.tiers.actions[a].effective));
     // an exploratory step is never done by act.js, at any tier: it is only ever proposed, and a person's approval (approve.js) is the one way it reaches a tracker (docs/phase-5-design.md)
     if (action.origin === 'exploratory' && tier !== 'off') { out.refused.push({ ...about, code: 'EXPLORATORY', reason: 'the step came from an exploratory session, which may only propose: propose.js records it and a person approves it' }); continue; }
     if (tier !== 'auto') { out.skipped.push({ ...about, tier, reason: tier === 'off' ? 'its tier is off' : 'its tier is propose: propose.js records it for a person to approve' }); continue; }
-    const wrong = contradiction(action, runId);
+    const wrong = contradiction(action, runId, plan.ticket);
     if (wrong) { out.refused.push({ ...about, code: 'PLAN', reason: `the plan contradicts itself: ${wrong}` }); continue; }
     const { input, draftProblem } = inputFor(action, drafts);
     if (input === null) { out.skipped.push({ ...about, tier, reason: draftProblem }); continue; }
@@ -123,7 +133,7 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
     autonomyConfig({ configPath: opts.config, env }); // a bad block is a usage error here, before anything else
     const guard = writeGuard({ env, configPath: opts.config, tierFlags: parseTierFlags(opts.tier), dryRun: opts.dryRun === true });
     const data = await act({
-      plan, ledger: led.ledger, guard, drafts: readDrafts(opts.draftsDir, plan.actions), warn: (m) => stderr.write(`act.js: ${m}\n`),
+      plan, ledger: led.ledger, guard, report: opts.report === true, drafts: readDrafts(opts.draftsDir, plan.actions), warn: (m) => stderr.write(`act.js: ${m}\n`),
       adapter: () => connect({ configPath: opts.config, source: opts.source, baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs, env, fetch }),
     });
     out({ ok: !data.halted && !data.failed.length, data });

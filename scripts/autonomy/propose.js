@@ -26,6 +26,7 @@ const FLAGS = {
   '--ledger-dir': { key: 'ledgerDir' },
   '--tier': { key: 'tier', list: true },
   '--dry-run': { key: 'dryRun', set: true },
+  '--report': { key: 'report', set: true },
 };
 
 // A draft is read by the fingerprint token of the action it is for (a word the plan checked, never free text), so a file name cannot reach outside DIR.
@@ -55,7 +56,7 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
     const led = enabledLedger({ configPath: opts.config, env, ledgerDir: opts.ledgerDir, now });
     if (!led) throw usage('proposals live in the run ledger: add a `ledger` block to qa-config.json or pass --ledger-dir');
     const tiers = resolve({ config: autonomyConfig({ configPath: opts.config, env }), tierFlags: parseTierFlags(opts.tier), dryRun: opts.dryRun === true });
-    const data = propose({ plan, ledger: led.ledger, tiers, drafts: readDrafts(opts.draftsDir, plan.actions), now });
+    const data = propose({ report: opts.report === true, plan, ledger: led.ledger, tiers, drafts: readDrafts(opts.draftsDir, plan.actions), now });
     out({ ok: true, data });
     return 0;
   } catch (err) {

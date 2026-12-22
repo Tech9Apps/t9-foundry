@@ -18,4 +18,7 @@ const runPart = (runId) => {
 // Any 1-128 printable characters: an odd id (refs/heads/main, build#42) is hashed into the key above, so there is nothing to protect by refusing it.
 const isValidRunId = (id) => typeof id === 'string' && /^[^\u0000-\u001f\u007f]{1,128}$/u.test(id);
 
-module.exports = { sanitize, runPart, isValidRunId };
+// The one comment a run posts on its ticket. report.js writes it and act.js refuses any other key, so a run comments once however often it is run.
+const reportKey = (runId, ticket) => `report-${require('crypto').createHash('sha256').update(`${runId}\u0000${ticket}`).digest('hex').slice(0, 16)}`;
+
+module.exports = { reportKey, sanitize, runPart, isValidRunId };

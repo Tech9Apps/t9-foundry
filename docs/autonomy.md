@@ -43,13 +43,13 @@ Every action that writes somewhere other than your working tree has a tier, set 
 |---|---|---|
 | `draftTests` | starting a model session to draft words | the launcher starts one session, only when a failure needs a bug written (there is no stage that drafts new tests yet) |
 | `postTests` | creating test cases on the ticket | test cases are created, once each (ledger keys) |
-| `postResults` | the run summary, to Slack (the ticket comment is not wired yet, see [limits](#limits)) | it is posted; failure-only by default |
+| `postResults` | the run summary: to Slack, and on the ticket for a `ticket` run | both are posted; Slack is failure-only by default, the ticket gets one comment for every run |
 | `fileBug` | filing a bug, or commenting on the one already filed for a failure | bugs are filed once per failure fingerprint |
 | `healTests` | self-healing a stale selector, and publishing the result | the fix is pushed as a `qa/heal-*` branch and opened as a pull request. **A person merges it.** It also needs `triage.selfHeal.enabled` in `qa-config.json`: the launcher never turns healing on, it only turns it off. |
 | `quarantine` | changing the committed list of quarantined flaky tests (`qa-quarantine.json`), see [Quarantining flaky tests](#quarantining-flaky-tests) | the change is built on a `qa/quarantine-*` branch and opened as a pull request. **A person merges it.** It also needs a `triage.quarantine` block: without one the policy does not run. |
 
-**What `propose` records.** Only the steps that write to the tracker (filing a bug, a regression, a comment on a bug already filed) become a saved proposal for a person to approve. `postResults` and
-`healTests` at `propose` do nothing: the Slack post is not made and the heal does not run. `--dry-run` and `--tier` go to every stage, so a dry run over an `auto` config saves the proposals that `auto` would have acted on.
+**What `propose` records.** Only the steps that write to the tracker (filing a bug, a regression, a comment on a bug already filed) become a saved proposal for a person to approve. So does the ticket summary at
+`postResults` = `propose`, as proposal number `999999` of the run (`approve.js <runId> 999999 --confirm <hash>`). The Slack post is not made at `propose`, and `healTests` at `propose` does nothing: the heal does not run. `--dry-run` and `--tier` go to every stage, so a dry run over an `auto` config saves the proposals that `auto` would have acted on.
 
 A heal is never pushed to a default branch, never by a raw `git push`, and never with force: one script (`scripts/autonomy/publish-heal.js`) is the only
 code path that pushes, and it pushes only the commit the heal kept.
@@ -284,8 +284,7 @@ A halt is written to the audit log. Clearing the switch does not resume a halted
   checks, and the model session has no tools.
 - `QA_HALT` as a repository variable cannot stop a job already running.
 - Prompt injection through ticket text is **reduced, not eliminated**: the design limits what an injected instruction can do, not whether the model is influenced.
-- `postResults` posts to Slack only. Posting the summary to the **ticket** at `auto` is not built; `report.js --comment-out` writes the comment file for a person
-  or a later slice to post.
+- The ticket summary is posted only for a `ticket` run (a `pr` run has no tracker ticket) and not on Azure DevOps, whose comments are HTML. A post that fails is a warning; the exit code still describes the tests.
 - `postTests` and `draftTests` are governed by the tiers and the gate, but the launcher does not yet run a test-drafting or test-posting stage of its own.
 - Only the gate hook protects `scripts/ledger/cli.js create-*` and `comment`, `post-tests.js` and `report.js --slack`: they have no check of their own (`act.js`, `propose.js` and `publish-heal.js` do). The launcher's
   model session has no tools and so cannot run them; a person running a Claude Code session with `QA_AUTONOMOUS=1` is covered by the hook.

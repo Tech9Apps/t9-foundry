@@ -27,10 +27,10 @@ const NEVER_WRITES = {
 // Makes text from a run safe to put in a table cell or a line of a message: one line, masked, cut, and without what gives Markdown or Slack a table, a link, a
 // cross-reference, markup or an HTML tag. An underscore is left alone (inside a word it means nothing, and HTTP_500 should read as HTTP_500). What is NOT defused: a commit id
 // (it links only where such a commit exists), :emoji:, and _emphasis_.
-const INVISIBLE = /[\u0080-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu; // C1 controls, zero-width marks and bidirectional controls (one can reorder the rest of a line)
+const INVISIBLE = /[\u0080-\u009f\p{Default_Ignorable_Code_Point}]/gu; // C1 controls, zero-width marks and bidirectional controls (one can reorder the rest of a line)
 function plain(value, max = CELL_MAX) {
   // cut BEFORE masking too: the masking patterns are slow on a very long string, and a ledger edited by hand can hold one
-  let s = redactSecrets(String(value === undefined || value === null ? '' : value).slice(0, Math.max(max * 4, 1000)));
+  let s = redactSecrets(String(value === undefined || value === null ? '' : value).slice(0, Math.max(max * 4, 1000)).replace(INVISIBLE, '')); // gone first: one inside a token would hide it from the masking
   s = s.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/gu, ' ').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
   if (s.length > max) s = `${s.slice(0, max - 1)}…`;
   s = s.replace(/[\\`*~|<>&[\]]/g, (c) => `\\${c}`)

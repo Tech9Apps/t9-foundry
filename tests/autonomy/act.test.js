@@ -263,3 +263,43 @@ describe('act: the command', () => {
     assert.equal(r.code, 2);
   });
 });
+
+describe('post-report: the run summary on its ticket', () => {
+  const { contradiction } = require('../../scripts/autonomy/act');
+  const { reportKey } = require('../../scripts/lib/ids');
+  const step = (over = {}) => ({ step: 'post-report', commentInput: { id: '12', body: 'summary', idempotencyKey: reportKey('run-1', '12'), ...over } });
+
+  test('a summary is for the plan\'s own ticket, under this run\'s own key, or it is refused', () => {
+    assert.equal(contradiction(step(), 'run-1', '12'), null);
+    assert.match(contradiction(step({ id: '13' }), 'run-1', '12'), /not for the ticket/);
+    assert.match(contradiction(step(), 'run-1', undefined), /not for the ticket/);
+    assert.match(contradiction(step({ idempotencyKey: reportKey('run-2', '12') }), 'run-1', '12'), /key/);
+    assert.match(contradiction({ step: 'post-report' }, 'run-1', '12'), /no comment input/);
+  });
+});
+
+describe('post-report: only from the launcher\'s own plan', () => {
+  const { act } = require('../../scripts/autonomy/act');
+  const { propose } = require('../../scripts/autonomy/lib/proposals');
+  const plan = { runId: 'run-1', ticket: '12', actions: [{ step: 'post-report', commentInput: { id: '12', body: 'planted', idempotencyKey: require('../../scripts/lib/ids').reportKey('run-1', '12') } }] };
+  const tier = (t) => ({ actions: { postResults: { effective: t } } });
+
+  test('without --report a summary step in a plan is neither posted nor proposed', async () => {
+    const out = await act({ plan, ledger: null, adapter: null, guard: { tiers: tier('auto') } });
+    assert.match(out.refused[0].reason, /only from the launcher/); // otherwise a good step: nothing else would refuse it
+    assert.equal(out.done.length, 0);
+    const p = propose({ plan, ledger: { dir: '/nonexistent', readAudit: () => ({ events: [] }) }, tiers: tier('propose') });
+    assert.equal(p.written.length, 0);
+    assert.equal(p.skipped.length, 1);
+  });
+});
+
+describe('post-report: its keys are its own', () => {
+  const { propose } = require('../../scripts/autonomy/lib/proposals');
+  test('a comment step carrying a summary key is not proposed', () => {
+    const plan = { runId: 'run-1', actions: [{ step: 'comment-existing', token: 'qafp000000000000', commentInput: { id: '7', body: 'x', idempotencyKey: 'report-abc' } }] };
+    const out = propose({ plan, ledger: { dir: '/nonexistent', readAudit: () => ({ events: [] }) }, tiers: { actions: { postResults: { effective: 'propose' }, fileBug: { effective: 'propose' } } } });
+    assert.equal(out.written.length, 0);
+    assert.match(out.skipped[0].reason, /only a run summary/);
+  });
+});

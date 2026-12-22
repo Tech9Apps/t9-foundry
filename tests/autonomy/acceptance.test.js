@@ -544,3 +544,81 @@ describe('acceptance, Phase 5 part B: lifting a quarantine, and exploratory test
     assert.equal(halted.proxies.length, 0);
   });
 });
+
+describe('acceptance, Phase 6 part A: the summary on the ticket, against mocks', () => {
+  const ticketWorld = (tier) => {
+    const w = world({ autonomy: { actions: { postResults: tier } } });
+    w.tests = [OK];
+    w.ticket = String(w.mock.seedTicket({ title: 'Checkout discount' }));
+    w.go = (over = {}) => w.run({ kind: 'ticket', id: w.ticket, ...over });
+    w.proposals = (runId) => {
+      const d = path.join(w.ledgerDir, 'proposals', require('../../scripts/ledger/lib/ledger').stemOf(runId));
+      return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.json')) : [];
+    };
+    return w;
+  };
+
+  test('at auto a green run posts one summary on its ticket, with an allowance on record first', async () => {
+    const w = ticketWorld('auto');
+    const r = await w.go();
+    assert.equal(r.code, EXIT.PASS, JSON.stringify(r.data));
+    const comments = w.mock.commentsOn(w.ticket);
+    assert.equal(comments.length, 1, JSON.stringify(r.data.warnings));
+    assert.ok(comments[0].includes(`qa-harness-run-report: ${r.data.runId}`));
+    assert.ok(w.audit('gate.allow').some((e) => e.action === 'postResults' && e.op === 'comment'));
+  });
+
+  test('at propose nothing is written; a person approves and it is posted once, however often they approve', async () => {
+    const w = ticketWorld('propose');
+    const r = await w.go();
+    assert.equal(w.writes().length, 0);
+    assert.deepEqual(w.proposals(r.data.runId), ['999999.json']);
+    const { approve } = require('../../scripts/autonomy/lib/proposals');
+    const { connect } = require('../../scripts/tracker/lib/connect');
+    const ledger = openLedger({ dir: w.ledgerDir });
+    const adapter = connect({ configPath: w.config, baseUrl: w.mock.baseUrl, env: { [w.mock.tokenEnv]: w.mock.token }, fetch: w.mock.fetch });
+    const hash = ledger.readAudit().events.find((e) => e.type === 'proposal' && e.n === 999999).inputHash;
+    const ask = () => approve({ ledger, runId: r.data.runId, n: 999999, adapter, confirm: hash.slice(0, 12), now: () => w.clock });
+    assert.equal((await ask()).status, 'approved');
+    await ask();
+    assert.equal(w.mock.commentsOn(w.ticket).length, 1);
+  });
+
+  test('at off, or as a dry run over auto, nothing is posted', async () => {
+    const off = ticketWorld('off');
+    const r = await off.go();
+    assert.equal(off.writes().length, 0);
+    assert.deepEqual(off.proposals(r.data.runId), []);
+    const dry = ticketWorld('auto');
+    await dry.go({ dryRun: true });
+    assert.equal(dry.writes().length, 0);
+  });
+});
+
+describe('acceptance, Phase 6 part A: what protects the summary', () => {
+  const { fit } = require('../../scripts/report');
+  const { plain } = require('../../scripts/ledger/lib/summary');
+  const { defaultRecheck } = require('../../scripts/autonomy/lib/proposals');
+
+  test('a long summary is cut at a line, under what a tracker accepts', () => {
+    const out = fit(`${'| a row |\n'.repeat(8000)}`);
+    assert.ok(out.length < 31000);
+    assert.match(out, /\| a row \|\n\n\(The summary is cut short/);
+  });
+
+  test('an invisible character does not hide a token from the masking', () => {
+    const token = `ghp_${'a1B2'.repeat(9)}`;
+    for (const hidden of ['\u200b', '\u00ad', '\u034f', '\u061c', '\u180e', '\ufe0f', '\u{e0001}']) {
+      assert.ok(!plain(`${token.slice(0, 2)}${hidden}${token.slice(2)}`, 200).includes(token), `U+${hidden.codePointAt(0).toString(16)}`);
+    }
+  });
+
+  test('a proposal file relabelled as a summary still gets the fingerprint recheck', async () => {
+    // an adapter whose ticket fetch works: only the choice of recheck can make this stale
+    const adapter = { source: 'github', search: async () => ({ items: [] }), fetchTicket: async () => ({ source: 'github', id: '7', title: 't', description: '', type: 'Bug', status: 'open', labels: [], acceptanceCriteria: '', attachments: [], comments: [], subtasks: [] }) };
+    const out = await defaultRecheck(adapter, { op: 'comment', step: 'post-report', key: 'fp-abc-run-1-comment', token: 'qafpabc', input: { id: '7' } }).catch((e) => ({ ok: false, reason: e.message }));
+    assert.equal(out.ok, false);
+    assert.match(out.reason, /did not come back from a search/);
+    assert.deepEqual(await defaultRecheck(adapter, { op: 'comment', key: 'report-abc', input: { id: '7' } }), { ok: true });
+  });
+});

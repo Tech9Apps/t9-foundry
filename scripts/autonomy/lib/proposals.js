@@ -25,8 +25,11 @@ const MAX_FILE_BYTES = 1024 * 1024; // a proposal is a few lines of text; anythi
 
 // The plan steps that write to the tracker, the adapter operation each becomes, and the tiers that must all allow it. A comment is both a results
 // post and a comment on a filed bug, so the stricter of the two governs (the same rule the gate applies to `cli.js comment`).
-const STEP_OP = { 'file-bug': 'create-bug', 'file-regression': 'create-bug', 'comment-existing': 'comment' };
-const STEP_ACTIONS = { 'file-bug': ['fileBug'], 'file-regression': ['fileBug'], 'comment-existing': ['postResults', 'fileBug'] };
+// `post-report` is the run summary on its ticket (docs/phase-6-design.md). The launcher writes that one-step plan itself, after report.js.
+const STEP_OP = { 'file-bug': 'create-bug', 'file-regression': 'create-bug', 'comment-existing': 'comment', 'post-report': 'comment' };
+const STEP_ACTIONS = { 'file-bug': ['fileBug'], 'file-regression': ['fileBug'], 'comment-existing': ['postResults', 'fileBug'], 'post-report': ['postResults'] };
+// Proposals are numbered by position in a plan. The summary is proposed after the triage plan, from a plan of its own, so it has a number no triage plan reaches.
+const REPORT_N = 999999;
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined); // a plan step named "constructor" is not a step
 const usageError = (message) => Object.assign(codedError('USAGE', message), { isUsage: true });
@@ -71,7 +74,7 @@ function readProposal(ledger, runId, n) {
 // What the tracker will be asked to do. A comment's input is the plan's own, complete. A bug's text is drafted by the model, so it comes from a
 // draft (keyed by the fingerprint token); with none, or an invalid one, the proposal records that and approve refuses until there is a good one.
 function inputFor(action, drafts) {
-  if (action.step === 'comment-existing') {
+  if (own(STEP_OP, action.step) === 'comment') {
     try { return { input: validate('comment', action.commentInput) }; } catch (e) { return { input: null, draftProblem: `the plan's comment input is not valid: ${e.message}` }; }
   }
   const draft = drafts && Object.hasOwn(drafts, action.token) ? drafts[action.token] : undefined;
@@ -94,7 +97,7 @@ const strictest = (list) => list.reduce((worst, t) => (looseness(t) < looseness(
 // came from (docs/phase-5-design.md). `off` stays off. Any other step is untouched.
 const capTier = (action, tier) => (action && typeof action === 'object' && action.origin === 'exploratory' ? strictest([tier, 'propose']) : tier);
 
-function propose({ plan, ledger, tiers, drafts = {}, now = Date.now, ttlMs = TTL_MS }) {
+function propose({ plan, ledger, tiers, drafts = {}, report = false, now = Date.now, ttlMs = TTL_MS }) {
   const runId = checkRunId(plan.runId);
   // the whole plan is read before anything is written: a bad step must not leave half of the proposals behind
   if (!Array.isArray(plan.actions) || plan.actions.some((a) => !a || typeof a !== 'object' || Array.isArray(a) || typeof a.step !== 'string')) throw usageError('the plan has an action that is not an object with a step');
@@ -107,16 +110,18 @@ function propose({ plan, ledger, tiers, drafts = {}, now = Date.now, ttlMs = TTL
   for (const action of plan.actions) {
     const op = own(STEP_OP, action.step);
     if (!op) continue; // a step that writes nothing to the tracker (a flaky report, a propose, a dismissal) has nothing to propose
-    n += 1;
+    if (action.step === 'post-report' && !report) { skipped.push({ step: action.step, reason: 'a summary is proposed only from the launcher\'s own plan' }); continue; }
+    if (action.step !== 'post-report') n += 1;
+    const number = action.step === 'post-report' ? REPORT_N : n;
     const tier = capTier(action, strictest(own(STEP_ACTIONS, action.step).map((a) => tiers.actions[a].effective)));
-    const about = { n, step: action.step, token: action.token };
+    const about = { n: number, step: action.step, token: action.token };
     if (tier !== 'propose') {
       skipped.push({ ...about, tier, reason: tier === 'off' ? 'its tier is off: nothing is proposed and nothing is done' : 'its tier is auto: act.js does it, a proposal would be a second way to make the same write' });
       continue;
     }
-    if (decided.has(n)) { skipped.push({ ...about, tier, reason: `already ${decided.get(n)}: left as it is` }); continue; }
+    if (decided.has(number)) { skipped.push({ ...about, tier, reason: `already ${decided.get(number)}: left as it is` }); continue; }
     let prior = null;
-    try { prior = readProposal(ledger, runId, n); } catch { /* none yet */ }
+    try { prior = readProposal(ledger, runId, number); } catch { /* none yet */ }
     if (prior && prior.status && prior.status !== 'pending') {
       skipped.push({ ...about, tier, reason: `already ${prior.status}: left as it is` });
       continue;
@@ -124,17 +129,19 @@ function propose({ plan, ledger, tiers, drafts = {}, now = Date.now, ttlMs = TTL
     const { input, draftProblem } = inputFor(action, drafts);
     const key = op === 'comment' ? action.commentInput && action.commentInput.idempotencyKey : action.idempotencyKey;
     if (typeof key !== 'string') { skipped.push({ ...about, tier, reason: 'the plan gives this action no idempotency key, so it cannot be done once' }); continue; }
+    // `report-` keys are the summary's, and approve.js rechecks them differently: no other step may carry one
+    if (action.step !== 'post-report' && key.startsWith('report-')) { skipped.push({ ...about, tier, reason: 'the key is one only a run summary may carry' }); continue; }
     const createdAt = new Date(now()).toISOString();
     const expiresAt = new Date(now() + ttlMs).toISOString();
     const inputHash = inputHashOf(op, key, input);
     // the record first: a file with no record is unusable, a record with no file is harmless
-    ledger.audit(runId, 'proposal', { n, op, key, planHash, ...(inputHash ? { inputHash } : {}), expiresAt });
+    ledger.audit(runId, 'proposal', { n: number, op, key, planHash, ...(inputHash ? { inputHash } : {}), expiresAt });
     const doc = {
-      v: VERSION, runId, n, status: 'pending', createdAt, expiresAt, op, step: action.step, key, token: action.token, fingerprint: action.fingerprint,
+      v: VERSION, runId, n: number, status: 'pending', createdAt, expiresAt, op, step: action.step, key, token: action.token, fingerprint: action.fingerprint,
       test: action.test, ...(action.origin === 'exploratory' ? { origin: 'exploratory' } : {}), planHash, ...(inputHash ? { inputHash } : {}), input, ...(draftProblem ? { draftProblem } : {}),
       ...(action.evidence ? { evidence: action.evidence } : {}), ...(action.existing ? { existing: action.existing } : {}),
     };
-    writeJson(fileFor(ledger, runId, n), doc);
+    writeJson(fileFor(ledger, runId, number), doc);
     written.push({ ...about, op, key, expiresAt, ready: input !== null, ...(inputHash ? { hash: inputHash.slice(0, 12) } : {}), ...(draftProblem ? { draftProblem } : {}) });
   }
   return { runId, planHash, written, skipped };
@@ -143,6 +150,8 @@ function propose({ plan, ledger, tiers, drafts = {}, now = Date.now, ttlMs = TTL
 // Is the world still what the plan saw? A comment needs its report to be open still; a new bug needs there to be no open report for the fingerprint
 // now (someone may have filed it since: then the right move is a comment, which is a different proposal).
 async function defaultRecheck(adapter, p) {
+  // a run summary has no fingerprint to look for: what must still be true is that the ticket is there (this throws if it is not)
+  if (p.op === 'comment' && String(p.key).startsWith('report-')) { await run(adapter, 'fetch', { id: p.input.id }); return { ok: true }; }
   const { items } = await run(adapter, 'search', { query: p.token, kind: 'bug', limit: 20 });
   if (p.op === 'comment') {
     const id = p.input.id;
@@ -225,4 +234,4 @@ async function approve({ ledger, runId, n, adapter, reject = false, confirm, rec
   return { runId, n, status: 'approved', result: readProposal(ledger, runId, n).result };
 }
 
-module.exports = { propose, approve, readProposal, markFile, fileFor, canonical, sha, defaultRecheck, planHashOf, inputHashOf, proposalsDir, inputFor, checkRunId, own, strictest, capTier, STEP_OP, STEP_ACTIONS, TTL_MS };
+module.exports = { propose, approve, readProposal, markFile, fileFor, canonical, sha, defaultRecheck, planHashOf, inputHashOf, proposalsDir, inputFor, checkRunId, REPORT_N, own, strictest, capTier, STEP_OP, STEP_ACTIONS, TTL_MS };
