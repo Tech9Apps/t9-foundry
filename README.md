@@ -306,7 +306,7 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
 │   ├── triage/                 # Failure triage, planner, orchestrator, self-heal (docs/phase-2-design.md)
 │   ├── ledger/                 # Run ledger: idempotency, locks, budgets (docs/ledger.md)
 │   ├── report.js               # Summary of one run, from the ledger (docs/ledger.md)
-│   ├── autonomy/               # Autonomous mode: tiers, gate library, launcher, proposals, publish-heal (docs/autonomy.md)
+│   ├── autonomy/               # Autonomous mode: tiers, gate library, launcher, proposals, publish-heal, the local-runner workflow maker (docs/autonomy.md)
 │   ├── quarantine/             # Flaky-test policy, the list file, apply and evaluate (docs/autonomy.md)
 │   ├── coverage/               # Change-driven coverage report (docs/autonomy.md)
 │   ├── explore/                # Exploratory testing: origin-lock proxy, generated configs, session, findings (docs/autonomy.md)
