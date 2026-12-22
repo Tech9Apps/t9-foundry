@@ -290,7 +290,7 @@ A halt is written to the audit log. Clearing the switch does not resume a halted
 - Only the gate hook protects `scripts/ledger/cli.js create-*` and `comment`, `post-tests.js` and `report.js --slack`: they have no check of their own (`act.js`, `propose.js` and `publish-heal.js` do). The launcher's
   model session has no tools and so cannot run them; a person running a Claude Code session with `QA_AUTONOMOUS=1` is covered by the hook.
 - `publish-heal.js` checks the kill switch once, before it pushes: a halt that arrives between the push and the pull request does not stop the pull request.
-- **The launcher needs a `ledger` block** in `qa-config.json` (`/init` does not write one) and exits 2 without it. The CI templates keep and upload `.qa-ledger`, so set `ledger.dir` to `.qa-ledger`.
+- **The launcher needs a `ledger` block** in `qa-config.json` and exits 2 without it. `/init` writes one; a project configured before it did needs `ledger: { "dir": ".qa-ledger" }` added by hand. The CI templates keep and upload `.qa-ledger`, so keep `ledger.dir` at `.qa-ledger`.
 - List lag on every tracker (GitHub's measured at about 8 s) is mitigated by the resume guard, not removed.
 - Heal production (`heal.js`) is covered by its own tests; the acceptance scenario seeds its kept result.
 - **Quarantine:** one list entry covers every browser project of a test (a firefox-only regression of a quarantined test is not seen); a run whose runner exits 1 for a reason other than a failing test while one failure is quarantined looks the same as the ordinary case; the gate is name-based, so the list's protection against a model's write rests on the launcher's hash check as well.
