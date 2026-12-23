@@ -578,7 +578,7 @@ describe('acceptance, Phase 6 part A: the summary on the ticket, against mocks',
     const ledger = openLedger({ dir: w.ledgerDir });
     const adapter = connect({ configPath: w.config, baseUrl: w.mock.baseUrl, env: { [w.mock.tokenEnv]: w.mock.token }, fetch: w.mock.fetch });
     const hash = ledger.readAudit().events.find((e) => e.type === 'proposal' && e.n === 999999).inputHash;
-    const ask = () => approve({ ledger, runId: r.data.runId, n: 999999, adapter, confirm: hash.slice(0, 12), now: () => w.clock });
+    const ask = () => approve({ ledger, runId: r.data.runId, n: 999999, adapter, confirm: hash.slice(0, 12), now: () => w.clock, mayWrite: () => ({ ok: true }) });
     assert.equal((await ask()).status, 'approved');
     await ask();
     assert.equal(w.mock.commentsOn(w.ticket).length, 1);

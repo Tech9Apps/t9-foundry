@@ -97,6 +97,9 @@ node scripts/autonomy/approve.js <runId> <n> --reject
 Approval needs a terminal (a person), the `--confirm` hash printed for that exact proposal, and a proposal that has not expired (7 days) and still matches the
 audit log. A forged or edited proposal file is refused. A model session cannot approve, and the gate refuses the script to one.
 
+An approval is the yes a `propose` tier waits for. It does not override the [kill switch](#stopping-everything-the-kill-switch) or a tier of `off`: with either, nothing is
+written (`HALTED` or `TIER_OFF`) and the proposal stays pending until it expires. Approving therefore needs the project's `qa-config.json`; `--reject` works regardless.
+
 ## Quarantining flaky tests
 
 A test that fails and then passes on a re-run costs everyone's attention every night. Quarantine sets such a test aside, **by a reviewed commit and not by a model's say-so**: the list is a file in the
@@ -246,6 +249,8 @@ Any one of these halts autonomous work:
 2. **`QA_KILL=1`** in the environment of a new run.
 3. **`QA_HALT=1`** as a repository variable. The workflows read it first and do nothing. It stops *new* jobs only; it cannot reach a job already running.
    To stop one, cancel it in the Actions UI.
+
+`.qa-halt` and `QA_KILL` also stop `approve.js`. `QA_HALT` does not: it is read only by the workflows.
 
 A halt is written to the audit log. Clearing the switch does not resume a halted run; the next trigger starts a fresh one.
 

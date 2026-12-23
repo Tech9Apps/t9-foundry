@@ -147,6 +147,14 @@ function propose({ plan, ledger, tiers, drafts = {}, report = false, now = Date.
   return { runId, planHash, written, skipped };
 }
 
+// The actions whose tiers govern a stored write: STEP_ACTIONS again, but read from the op and key the audit record holds, never from the proposal file's `step`,
+// which nothing hashes. An op not listed here has no known tier, so it is not written.
+function actionsFor(op, key) {
+  if (op === 'create-bug') return ['fileBug'];
+  if (op === 'comment') return String(key).startsWith('report-') ? ['postResults'] : ['postResults', 'fileBug'];
+  return null;
+}
+
 // Is the world still what the plan saw? A comment needs its report to be open still; a new bug needs there to be no open report for the fingerprint
 // now (someone may have filed it since: then the right move is a comment, which is a different proposal).
 async function defaultRecheck(adapter, p) {
@@ -176,7 +184,9 @@ const markFile = (ledger, runId, n, patch) => {
 // where two people (or a reject and an approve) are told apart: it is written under a lock on the proposal, after looking again, and before the write, so a write
 // with no record cannot happen and a rejected proposal cannot be written. `confirm` is the start of the input hash that propose.js printed: what the person
 // approves is what they were shown, even if the file was replaced in between.
-async function approve({ ledger, runId, n, adapter, reject = false, confirm, recheck = defaultRecheck, now = Date.now, by, warn = () => {} }) {
+// A person's yes is what a `propose` tier waits for; it is not a way past `off`, the kill switch or the inline boundary. `mayWrite(actions)` answers that
+// (writeGuard's check with `approved`), and without one nothing is written. A rejection writes nothing remote, so it needs none.
+async function approve({ ledger, runId, n, adapter, reject = false, confirm, mayWrite, recheck = defaultRecheck, now = Date.now, by, warn = () => {} }) {
   checkRunId(runId);
   n = checkN(n);
   const p = readProposal(ledger, runId, n);
@@ -223,10 +233,17 @@ async function approve({ ledger, runId, n, adapter, reject = false, confirm, rec
     throw codedError('CONFIRM', `approving needs --confirm with the start of the input hash (at least 8 characters) that propose.js printed for this proposal (it is ${String(recorded.inputHash).slice(0, 12)}): what you approve is what you were shown. Nothing was done`);
   }
 
+  const gate = () => {
+    const actions = actionsFor(recorded.op, recorded.key);
+    const may = actions && typeof mayWrite === 'function' ? mayWrite(actions) : { ok: false, code: 'NO_GATE', reason: 'the tiers and the kill switch cannot be checked for this write' };
+    if (!may.ok) throw codedError(may.code, `${may.reason}. Nothing was written`);
+  };
+  gate();
   if (!approvedBefore) {
     // A retry of an approval already given skips this: the report it would find is the one it wrote, and the idempotency key is what guards it.
     const check = await recheck(adapter, p);
     if (!check.ok) throw codedError('STALE', `proposal ${n} of run ${runId} is out of date: ${check.reason}. Nothing was done`);
+    gate(); // the recheck takes a while: a halt that arrived during it stops the approval from being recorded as well as the write
     decideOnce('approved'); // an approval that cannot be recorded is not given: this throws, and nothing is written
   }
   const result = await runOnce(adapter, p.op, p.input, { ledger, runId, warn });

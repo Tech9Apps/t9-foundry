@@ -28,7 +28,9 @@ function writeGuard({ env = process.env, configPath, tierFlags = {}, dryRun = fa
 
   // `approved`: a person approved a proposal for this very action (approve.js), which is the authority a `propose` tier waits for. It never reaches `off`, the kill switch or the inline boundary.
   function check(actions, { approved = false } = {}) {
-    const halted = haltSource({ env, configFile: file, projectDir: env.CLAUDE_PROJECT_DIR || '', cwd });
+    // `cwd` says where the work happens (approve.js --cwd); a .qa-halt where the command itself runs counts too, so naming another directory cannot hide one
+    const at = (dir) => haltSource({ env, configFile: file, projectDir: env.CLAUDE_PROJECT_DIR || '', cwd: dir });
+    const halted = at(cwd) || at(process.cwd());
     if (halted) return { ok: false, code: 'HALTED', source: halted.source, reason: `the kill switch is on (${halted.where}): autonomous writes are stopped` };
     const mode = env.QA_CONTEXT_MODE || 'config';
     if (mode !== 'config') {
