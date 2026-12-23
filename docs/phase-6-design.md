@@ -65,3 +65,20 @@ One design PR (this), then two code PRs: Part A first (small, no model), then Pa
 4. **Edited tickets (decided 2026-12-22).** Cases are not redrafted when a ticket changes after posting. A person deletes them and runs
    `ledger forget`.
 5. **Proposals for cases (decided 2026-12-22).** One per case, reusing the per-operation approval; the link step follows each approval.
+
+## What the build changed
+
+### Part A
+
+- The comment is a plan step, `post-report`: the launcher writes a one-step plan and hands it to `act.js` or `propose.js`, so the kill switch,
+  the tier, the allow record, the ledger key and `approve.js` are the ones bug comments already use.
+- Its proposal is number `999999` of the run, so it cannot overwrite a triage proposal. `approve.js` rechecks only that the ticket is still there.
+- A dry run over `auto` saves a proposal (the design said "nothing is posted", which still holds), like every other write.
+- The comment file lives in a new temporary folder, removed after the step, because the project's tests run before it.
+- A run that was halted, stopped by a budget or ended in a harness error posts no comment. That includes the wall-clock budget, after
+  which Slack still posts.
+- `act.js` and `propose.js` take a summary only with `--report`, so one planted in a triage plan is ignored. A long summary is cut to 30,000
+  characters.
+- Jira and `none` have no adapter: at `propose` their proposal cannot be approved, and at `auto` the run warns.
+- Verified against mocks only.
+

@@ -325,11 +325,42 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
 
   if (!stop && listChanged('during the run')) stop = 'harness';
 
+  // A post that fails is a warning: the exit code describes the tests. A halt still stops the run.
+  async function postSummary() {
+    let comment = null;
+    try { comment = readJson(commentFile); } catch { warn('report.js wrote no comment for the ticket, so none was posted'); return; }
+    if (halted('before-comment')) { stop = 'halted'; return; }
+    const planPath = path.join(commentDir, 'plan.json');
+    fs.writeFileSync(planPath, JSON.stringify({ runId, ticket, actions: [{ step: 'post-report', commentInput: comment }] }), { mode: 0o600 });
+    const auto = tierOf(['postResults']) === 'auto';
+    const r = await node(auto ? 'comment' : 'propose-comment', script('autonomy', auto ? 'act.js' : 'propose.js'), ['--plan', planPath, '--report', ...cfg, ...(dryRun ? ['--dry-run'] : []),
+      ...Object.entries(auto ? tierFlags : { ...tierFlags, postResults: 'propose' }).flatMap(([action, tier]) => ['--tier', `${action}=${tier}`])]);
+    if (r.code === 3) stop = 'halted';
+    else {
+      const doc = parseDoc(r.stdout) || {};
+      const data = doc.data || {};
+      const did = auto ? data.done : data.written;
+      const why = [...(data.failed || []), ...(data.refused || []), ...(data.skipped || [])][0] || doc.error;
+      if (r.code !== 0 || !Array.isArray(did) || !did.length) warn(`the summary was not ${auto ? 'posted on the ticket' : 'proposed'} (exit ${r.code}${why ? `: ${String(why.reason || why.message).split('\n')[0].slice(0, 200)}` : ''})`);
+    }
+  }
+
   // 8. the summary and what the run spent. Neither writes to a tracker; Slack is a post, so it follows the tier and the halt
   if (!stop && halted('before-report')) stop = 'halted';
   const slack = !stop && !guard.dryRun && tierOf(['postResults']) === 'auto' && typeof env.QA_SLACK_WEBHOOK === 'string' && env.QA_SLACK_WEBHOOK;
-  const rep = await node('report', script('report.js'), ['--run-id', runId, ...cfg, ...(slack ? ['--slack-only-failures'] : [])], { env: slack ? { QA_SLACK_WEBHOOK: env.QA_SLACK_WEBHOOK } : {} });
+  // the summary on the ticket follows the same tier. Only a ticket run has a ticket: `pr-N` is this harness's own name, not a tracker's. The folder is new and unguessable,
+  // because the project's tests have just run with this user's rights.
+  let commentDir = null;
+  if (!stop && orch.code === 0 && kind === 'ticket' && tierOf(['postResults']) !== 'off') {
+    try { commentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-comment-')); } catch (e) { warn(`the summary was not posted on the ticket: ${e.message}`); }
+  }
+  const commentFile = commentDir && path.join(commentDir, 'comment.json');
+  const rep = await node('report', script('report.js'), ['--run-id', runId, ...cfg, ...(slack ? ['--slack-only-failures'] : []), ...(commentFile ? ['--ticket', ticket, '--comment-out', commentFile] : [])], { env: slack ? { QA_SLACK_WEBHOOK: env.QA_SLACK_WEBHOOK } : {} });
   if (rep.code !== 0) warn(`report.js exit ${rep.code}`);
+  if (commentDir) {
+    try { if (rep.code === 0) await postSummary(); } catch (e) { warn(`the summary was not posted on the ticket: ${String(e.message).split('\n')[0]}`); }
+    try { fs.rmSync(commentDir, { recursive: true, force: true }); } catch (e) { warn(`${commentDir} could not be removed (${e.message})`); }
+  }
   const spend = ['budget-record', '--run-id', runId, ...cfg, '--wall-clock-ms', String(Math.max(0, now() - startedAt)), ...(spent.costUsd !== null ? ['--cost-usd', String(spent.costUsd)] : []), ...(spent.turns !== null ? ['--turns', String(spent.turns)] : [])];
   const rec = await node('budget-record', script('ledger', 'cli.js'), spend);
   if (rec.code !== 0) warn(`budget-record exit ${rec.code}`);

@@ -18,7 +18,6 @@
 // A problem with any of those is a line on stderr ("report: ..."), never a failed report. Exit: 0 = done · 1 = that run is not in the ledger (JSON { ok: false, error } on stdout) ·
 // 2 = bad invocation · 3 = the ledger could not be read (same JSON).
 const fs = require('fs');
-const crypto = require('crypto');
 const { openLedger } = require('./ledger/lib/ledger');
 const { ledgerConfig } = require('./ledger/lib/config');
 const { flakeRates } = require('./ledger/lib/views');
@@ -29,7 +28,7 @@ const { ticketProblem } = require('./ledger/lib/locks');
 const { findConfig } = require('./tracker/lib/connect');
 const { usage, parseFlags, jsonPrinter, writeJson, readJson } = require('./lib/cli');
 const { appendStepSummary } = require('./lib/step-summary');
-const { isValidRunId } = require('./lib/ids');
+const { isValidRunId, reportKey } = require('./lib/ids');
 
 const FLAGS = {
   '--run-id': { key: 'runId' },
@@ -54,6 +53,14 @@ function writeCommentFile(file, doc) {
 // The kind of tracker the project uses (config ticketSource.type), or null.
 function trackerKind(configPath, env) {
   try { const f = findConfig(configPath, env); const d = f ? readJson(f) : null; return d && d.ticketSource && typeof d.ticketSource.type === 'string' ? d.ticketSource.type : null; } catch { return null; }
+}
+
+// Trackers refuse a long comment (GitHub at 65,536 characters), so a long summary is cut at a line, where no table cell or escape is left half written.
+const COMMENT_MAX = 30000;
+function fit(text) {
+  if (text.length <= COMMENT_MAX) return text;
+  const cut = text.lastIndexOf('\n', COMMENT_MAX);
+  return `${text.slice(0, cut > 0 ? cut : COMMENT_MAX)}\n\n(The summary is cut short here; the run's artifacts hold the rest.)`;
 }
 
 async function main({ argv = process.argv.slice(2), env = process.env, stdout = process.stdout, stderr = process.stderr, fetch = globalThis.fetch, now = Date.now } = {}) {
@@ -115,8 +122,8 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
       else if (trackerKind(opts.config, env) === 'azure') warn('no comment file was written: the Azure adapter posts comment text as HTML, and this summary is Markdown that is only safe where Markdown is shown');
       else {
         try {
-          const key = `report-${crypto.createHash('sha256').update(`${opts.runId}\u0000${ticket}`).digest('hex').slice(0, 16)}`; // one comment per run and ticket however often this is run
-          writeCommentFile(opts.commentOut, { id: ticket, body: `${markdown}\n\nqa-harness-run-report: ${plain(opts.runId, 128)}`, idempotencyKey: key });
+          const key = reportKey(opts.runId, ticket); // one comment per run and ticket however often this is run
+          writeCommentFile(opts.commentOut, { id: ticket, body: `${fit(markdown)}\n\nqa-harness-run-report: ${plain(opts.runId, 128)}`, idempotencyKey: key });
         } catch (e) { warn(`the comment file was not written (${e.message})`); }
       }
     }
@@ -140,4 +147,4 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
 
 if (require.main === module) main().then((code) => { process.exitCode = code; });
 
-module.exports = { main, FLAGS };
+module.exports = { fit, main, FLAGS };

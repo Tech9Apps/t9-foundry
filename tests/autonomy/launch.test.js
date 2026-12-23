@@ -563,3 +563,110 @@ describe('launch: what the review of this slice reproduced', () => {
     assert.equal(act[act.indexOf('--plan') + 1], path.join(w.dir, 'project', 'qa-results', 'plan.json'));
   });
 });
+
+describe('the summary on the ticket (docs/phase-6-design.md, Part A)', () => {
+  const after = (args, flag) => args[args.indexOf(flag) + 1];
+  const reportWritesComment = (w, then) => {
+    w.handlers['report.js'] = (call) => {
+      if (call.args.includes('--comment-out')) fs.writeFileSync(after(call.args, '--comment-out'), JSON.stringify({ id: after(call.args, '--ticket'), body: 'summary', idempotencyKey: 'k' }));
+      if (then) then();
+      return { code: 0, stdout: w.json({}), stderr: '' };
+    };
+  };
+  const at = (tier) => setup({ autonomy: { actions: { postResults: tier } } });
+
+  test('a ticket run at auto hands report.js\'s comment to act.js as a one-step plan, after the report, and removes the folder', async () => {
+    const w = at('auto');
+    reportWritesComment(w);
+    let plan; let planPath;
+    w.handlers['act.js'] = (call) => { planPath = after(call.args, '--plan'); plan = JSON.parse(fs.readFileSync(planPath, 'utf8')); return { code: 0, stdout: w.json({}), stderr: '' }; };
+    const r = await w.run({ kind: 'ticket', id: '12' });
+    assert.equal(r.code, EXIT.PASS, JSON.stringify(r.data));
+    assert.deepEqual(plan.actions, [{ step: 'post-report', commentInput: { id: '12', body: 'summary', idempotencyKey: 'k' } }]);
+    assert.equal(plan.ticket, '12');
+    assert.ok(w.names().indexOf('report.js') < w.names().indexOf('act.js'));
+    assert.equal(fs.existsSync(path.dirname(planPath)), false, 'the temporary folder is gone');
+  });
+
+  test('at propose it goes to propose.js; at off report.js is not even asked for a comment', async () => {
+    const p = at('propose');
+    reportWritesComment(p);
+    await p.run({ kind: 'ticket', id: '12' });
+    assert.ok(p.names().includes('propose.js') && !p.names().includes('act.js'));
+    const off = at('off');
+    reportWritesComment(off);
+    await off.run({ kind: 'ticket', id: '12' });
+    assert.ok(!off.calls.find((c) => c.script === 'report.js').args.includes('--comment-out'));
+    assert.ok(!off.names().includes('act.js') && !off.names().includes('propose.js'));
+  });
+
+  test('only a ticket run has a ticket: a nightly or pull request run posts no comment', async () => {
+    for (const over of [{ kind: 'nightly' }, { kind: 'pr', id: '7' }]) {
+      const w = at('auto');
+      reportWritesComment(w);
+      await w.run(over);
+      assert.ok(!w.calls.find((c) => c.script === 'report.js').args.includes('--comment-out'), over.kind);
+      assert.ok(!w.names().includes('act.js'), over.kind);
+    }
+  });
+
+  test('a run its wall clock stopped posts no comment', async () => {
+    const w = at('auto');
+    reportWritesComment(w);
+    w.planWith([], {}, { exit: 5 });
+    const r = await w.run({ kind: 'ticket', id: '12' });
+    assert.equal(r.code, EXIT.BUDGET, JSON.stringify(r.data));
+    assert.ok(!w.calls.find((c) => c.script === 'report.js').args.includes('--comment-out'));
+  });
+
+  test('a post act.js refused or skipped is said, though it exits 0; an unusable temporary folder does not change the exit code', async () => {
+    const w = at('auto');
+    reportWritesComment(w);
+    w.handlers['act.js'] = () => ({ code: 0, stdout: w.json({ done: [], refused: [{ reason: 'no such ticket' }] }), stderr: '' });
+    const r = await w.run({ kind: 'ticket', id: '12' });
+    assert.equal(r.code, EXIT.PASS);
+    assert.match(r.data.warnings.join('\n'), /not posted on the ticket .*no such ticket/);
+    const t = at('auto');
+    const before = process.env.TMPDIR;
+    let n;
+    try { process.env.TMPDIR = path.join(t.dir, 'missing'); n = await t.run({ kind: 'ticket', id: '12' }); } finally { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; }
+    assert.equal(n.code, EXIT.PASS, JSON.stringify(n.data));
+    assert.match(n.data.warnings.join('\n'), /not posted on the ticket/);
+    assert.ok(t.names().includes('cli.js:budget-record'));
+  });
+
+  test('a tier tightened by environment variable reaches propose.js as a flag; a failed post says why', async () => {
+    const p = at('auto');
+    reportWritesComment(p);
+    await p.run({ kind: 'ticket', id: '12', env: { QA_TIERS: 'postResults=propose' } });
+    const args = p.calls.find((c) => c.script === 'propose.js').args;
+    assert.ok(args.includes('postResults=propose'), args.join(' '));
+    const f = at('auto');
+    reportWritesComment(f);
+    f.handlers['act.js'] = () => ({ code: 1, stdout: f.json({ done: [], failed: [{ message: '401 bad credentials' }] }, false), stderr: '' });
+    const r = await f.run({ kind: 'ticket', id: '12' });
+    assert.match(r.data.warnings.join('\n'), /401 bad credentials/);
+  });
+
+  test('a switch thrown while the report is written stops the post: exit 3', async () => {
+    const w = at('auto');
+    reportWritesComment(w, () => fs.writeFileSync(path.join(w.dir, '.qa-halt'), ''));
+    const r = await w.run({ kind: 'ticket', id: '12' });
+    assert.equal(r.code, EXIT.HALTED, JSON.stringify(r.data));
+    assert.ok(!w.names().includes('act.js'));
+  });
+
+  test('a post that fails, or a report with no comment, is a warning: the exit code still describes the tests', async () => {
+    const failed = at('auto');
+    reportWritesComment(failed);
+    failed.handlers['act.js'] = () => ({ code: 1, stdout: failed.json({}, false), stderr: '' });
+    const r = await failed.run({ kind: 'ticket', id: '12' });
+    assert.equal(r.code, EXIT.PASS);
+    assert.match(r.data.warnings.join('\n'), /not posted on the ticket/);
+    const none = at('auto');
+    const n = await none.run({ kind: 'ticket', id: '12' });
+    assert.equal(n.code, EXIT.PASS);
+    assert.match(n.data.warnings.join('\n'), /no comment for the ticket/);
+    assert.ok(!none.names().includes('act.js'));
+  });
+});
