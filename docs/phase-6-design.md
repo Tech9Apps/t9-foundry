@@ -1,6 +1,6 @@
 # Phase 6: closing the acceptance scenario
 
-**Status:** Proposed (design only, no code). Written 2026-12-22. Follows the "design doc first" rule in [v2-plan.md](./v2-plan.md#delivery):
+**Status:** Built (Parts A and B), verified against mocks only. Written 2026-12-22. Follows the "design doc first" rule in [v2-plan.md](./v2-plan.md#delivery):
 this merges before any code.
 
 ## The gap
@@ -82,3 +82,19 @@ One design PR (this), then two code PRs: Part A first (small, no model), then Pa
 - Jira and `none` have no adapter: at `propose` their proposal cannot be approved, and at `auto` the run warns.
 - Verified against mocks only.
 
+
+### Part B
+
+- The code is `draft-tests.js` (`prepare`, `render`, `propose`) around the session, sequenced by `lib/case-stage.js`; posting is `post-tests.js`.
+- `post-tests.js` had no check of its own. Under `QA_AUTONOMOUS=1` it now asks for the kill switch and `postTests=auto` before every case and records each write, so a halt
+  mid-post stops the next one. It also took `--only-if-none`, checked under the ticket lock: it posts nothing if the ledger or the tracker has cases for the ticket, or proposals wait,
+  so a second draft cannot add cases under the first one's keys. `--expect-hash` makes the finishing command refuse a cases file that changed.
+- A ticket with unexpired proposals waiting for a person is not drafted again either, or two drafts' positional keys could be approved as a mix.
+- Proposals for cases are written by `draft-tests.js`, not from a plan (a plan lies in a folder the tests can write to). They are numbers `900001` up.
+- "Paths the ticket names, then the impact module": the second is the files `coverage/impact.js` says the current branch changes against `origin/HEAD`. On a default-branch checkout that is nothing.
+- The ticket's comments are not sent to the model.
+- A partly failed post is not finished by a later run (the ledger says the ticket has cases); the warning names the `post-tests.js` command that does. When nothing was posted it names none, and a later run drafts again.
+- A drafting session whose cost cannot be read is taken to have spent the whole cap, so no bug text is drafted after it.
+- The stage's time is not counted against the wall-clock budget `orchestrate.js` applies to the test run.
+- The summary reports what the stage did, as warnings.
+- Verified against mocks and a fake `claude` only.

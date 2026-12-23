@@ -3,7 +3,7 @@
 // What the exploratory session may hand back (design: docs/phase-5-design.md, "Findings and how they become proposals"). The model's answer is untrusted text and code decides what survives:
 // a finding is kept only if its kind is on a closed list, its url is on the test environment's own origin, and its words could be pasted into a tracker (no token of another bug, no harness
 // marker, no markup, no mention, no link). Nothing here throws on a bad answer: a bad finding is dropped and counted, and the reasons are fixed sentences that carry none of the model's text.
-const { unsafeDraft, hasLink } = require('../lib/draft-text');
+const { unsafeDraft, hasLink, maskEmails } = require('../lib/draft-text');
 const { redactSecrets } = require('../triage/lib/text');
 const { originOf, sameOrigin } = require('./mcp');
 
@@ -54,7 +54,17 @@ function links(text, origin, replaceOff) {
     return replaceOff === undefined ? m : replaceOff;
   });
   const bare = out.replace(URL_IN_TEXT, '<url>');
-  return { text: out, off, otherLink: hasLink(bare) };
+  return { text: out, off, otherLink: hasLink(maskEmails(bare)) };
+}
+
+// Secrets are redacted, THEN addresses a page shows are masked (a mask put inside a password would end its redaction early): an address does not cost the finding.
+// The mask changes the text, so what it changed is checked again as it will be filed. -> the text, or null.
+function masked(text, origin) {
+  const redacted = redactSecrets(text);
+  const out = maskEmails(redacted);
+  if (out === redacted) return out;
+  const again = links(out, origin);
+  return again.off || again.otherLink || unsafeDraft(out, '') ? null : out;
 }
 
 function prose(value, max, origin, { line = false, required = true } = {}) {
@@ -64,8 +74,8 @@ function prose(value, max, origin, { line = false, required = true } = {}) {
   if (!cleaned) return required ? { ok: false } : { ok: true, text: undefined };
   const l = links(cleaned, origin);
   if (l.off || l.otherLink || unsafeDraft(l.text, '')) return { ok: false };
-  const text = redactSecrets(l.text);
-  return { ok: true, text };
+  const text = masked(l.text, origin);
+  return text === null ? { ok: false } : { ok: true, text };
 }
 
 function evidenceList(value, origin) {
@@ -76,7 +86,7 @@ function evidenceList(value, origin) {
     if (typeof entry !== 'string') continue;
     const l = links(oneLine(entry.slice(0, LIMITS.evidenceLine * 4)), origin, '<off-origin url>');
     if (l.otherLink || unsafeDraft(l.text, '')) continue;
-    const text = redactSecrets(l.text).slice(0, LIMITS.evidenceLine).trim();
+    const text = (masked(l.text, origin) || '').slice(0, LIMITS.evidenceLine).trim();
     if (text) out.push(text);
   }
   return out;

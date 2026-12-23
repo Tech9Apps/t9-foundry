@@ -164,6 +164,6 @@ missing_ask() { # <settings file> -> prints every required fragment that no "ask
   # can are not allowed without a prompt. tests/tracker/once.test.js ("an option can never be the VALUE of another option", "an ALLOWED invocation ... writes nothing")
   # holds both.
   check scripts/tracker/cli.js --base-url --config --context-file --input --input-file --ledger-dir --run-id --source --stdin --timeout-ms
-  check scripts/tracker/post-tests.js --base-url --cases --config --dry-run --keys-file --ledger-dir --only --parent --run-id --source --timeout-ms
+  check scripts/tracker/post-tests.js --base-url --cases --config --dry-run --expect-hash --keys-file --ledger-dir --only --only-if-none --parent --run-id --source --timeout-ms
   check scripts/results/normalize.js --format --framework --out
 }

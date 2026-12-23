@@ -46,6 +46,54 @@ describe('draft-text: what a review found it let through', () => {
   });
 });
 
+describe('draft-text: links, mentions and cross-references in other spellings', () => {
+  const check = (t) => unsafeDraft(t, '') || hasLink(t);
+  test('an email address, a tag with a target, encoded characters and a cross-project reference are refused', () => {
+    for (const t of ['write to a@evil.example', 'a@evil.co.', '<area href=//evil.example>', '<div style=x>', '<q/src=//evil.example>', 'https&#58;//evil.example', 'https&#x3a;//evil.example', 'https&colon;&sol;&sol;evil.example', '&#64;everyone', '&#x40;team', '&commat;channel', 'see group/proj#3', '(group/sub/proj!12)', 'a@example.com.evil.io',
+      'a@evil\\.example', 'https\\://evil.example', 'www\\.evil.example', 'group/proj\\#3', 'fixes \\#3', '_@everyone_', '__@everyone__', '_group/proj#3_', '_fixes #3_',
+      'a@x_y.evil.io', 'a@example.com@evil.io', '<table title=">" background=//evil.example/x.png>', '<div title=">" style="background:url(//evil.example/x)">',
+      '<http:evil.example>', '<javascript:alert(1)>', '> [a]: //evil.example', '- [a]: //evil.example', '1. [a]: //evil.example', 'group/proj&excl;3', 'fixes&nbsp;#3',
+      '<table background=//evil.example/x.png', '<div style="background:url(//evil.example/x)"', '<div>\n<image src=//evil.example/x.png', '<area href=//evil.example', '<table title="<" background=//evil.example/x.png>',
+      '_www.evil.example_', '__www.evil.example__', 'see x://a,group/proj#3 now', '1. > [a]: //evil.example', '1. - [a]: //evil.example']) {
+      assert.equal(check(t), true, t);
+    }
+  });
+
+  test('ordinary test wording passes', () => {
+    for (const t of ['user@example.com and qa+1@mail.example.org', 'load logo@2x.png', 'open /cart#2', 'edit src/cart.js and src/cart.js#L12', 'version 2.10.3 of pkg@1.2.3', 'the apostrophe shows as &#39; or &#60;script&#62;', 'shows &lt;script&gt; as text', 'issue #12', 'Salt &amp; pepper', 'if a<b then', 'if qty<min and action = remove, it throws', 'useState<Map>() and List<Area>', 'user@example.test', 'at fn@cart.js:12:5', 'Map<Image> is empty']) {
+      assert.equal(check(t), false, t);
+    }
+  });
+
+  test('a link a bug may carry is not taken for a cross-reference', () => {
+    for (const t of ['open http://localhost:3000/shop/cart#2', 'open https://staging.shop.io:8443/a/b#1']) assert.equal(unsafeDraft(t, ''), false, t);
+    // hasLink would refuse these anyway; bug drafts ask unsafeDraft alone
+    for (const t of ['see x://a,group/proj#3 now', '<image src = //evil.example/x.png']) assert.equal(unsafeDraft(t, ''), true, t);
+  });
+
+  test('an address inside a secret does not end its redaction early', () => {
+    const observed = 'password=P@ss.word!99x token=abc@de.fgh/SECRETTAIL api_key=k@ab.cd$TAIL';
+    const f = parse([good({ observed, evidence: { consoleErrors: [observed] } })]).findings[0];
+    assert.doesNotMatch(JSON.stringify(f), /99x|SECRETTAIL|TAIL|address/);
+  });
+
+  test('masking an address never files something the checks would refuse', () => {
+    for (const observed of ['bob@shop.io: //evil.example/login\n\nask bob@shop.io', 'jane@shop.io@everyone', 'a@example.com@evil.io', `${ORIGIN}/a@b.io(https://evil.example/x)`]) {
+      const r = parse([good({ observed, evidence: { consoleErrors: [observed] } })]);
+      for (const text of [...r.findings.map((f) => f.observed), ...r.findings.flatMap((f) => f.evidence.consoleErrors)]) {
+        assert.equal(unsafeDraft(text, ''), false, text);
+        assert.equal(hasLink(text.split(ORIGIN).join('')), false, text);
+        assert.doesNotMatch(text, /evil\.example\/x/);
+      }
+    }
+  });
+
+  test('a finding with a real email address keeps the finding and loses the address', () => {
+    const r = parse([good({ observed: 'the page shows jane.doe@shop.io to anyone' })]);
+    assert.equal(r.findings[0].observed, 'the page shows (email-address) to anyone');
+  });
+});
+
 describe('parseFindings: a well-formed finding', () => {
   test('is kept, with a path for the fingerprint (query and fragment dropped, ids masked) and only the fields a finding may carry', () => {
     const r = parse([good({ url: `${ORIGIN}/Closet/items/12345?utm=abc#top`, extra: 'ignored' })]);

@@ -21,4 +21,9 @@ const isValidRunId = (id) => typeof id === 'string' && /^[^\u0000-\u001f\u007f]{
 // The one comment a run posts on its ticket. report.js writes it and act.js refuses any other key, so a run comments once however often it is run.
 const reportKey = (runId, ticket) => `report-${require('crypto').createHash('sha256').update(`${runId}\u0000${ticket}`).digest('hex').slice(0, 16)}`;
 
-module.exports = { reportKey, sanitize, runPart, isValidRunId };
+// How an allowed write is named in the audit log (`gate.allow`) by a script that writes: the operation and its key, hashed.
+const commandHash = (op, key) => crypto.createHash('sha256').update(`${op}\n${key}`).digest('hex').slice(0, 16);
+
+const fileHash = (content) => crypto.createHash('sha256').update(content).digest('hex');
+
+module.exports = { fileHash, commandHash, reportKey, sanitize, runPart, isValidRunId };

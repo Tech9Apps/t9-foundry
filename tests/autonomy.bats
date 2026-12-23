@@ -11,6 +11,12 @@ teardown() {
   if [ -z "${BATS_TEST_COMPLETED:-}" ] && [ -n "${output:-}" ]; then printf '%s\n' "$output" | grep -A14 'not ok' | head -80 >&3; fi
 }
 
+@test "the test-case stage of a ticket run: the checks on what the model is shown and what it answers, and the gates on posting and proposing, pass their tests" {
+  run node_tests draft-tests.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
 @test "the autonomy block, its tiers, the tighten-only flags and dry-run pass their tests (and agree with the schema)" {
   run node_tests tiers.test.js
   [ "$status" -eq 0 ]

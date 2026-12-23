@@ -39,10 +39,10 @@ const DRAFT_SCHEMA = {
   required: ['drafts'],
 };
 
-function buildClaudeArgs({ maxBudgetUsd, model, maxTurns, turnsVerified = false } = {}) {
+function buildClaudeArgs({ maxBudgetUsd, model, maxTurns, turnsVerified = false, schema = DRAFT_SCHEMA } = {}) {
   if (typeof maxBudgetUsd !== 'number' || !Number.isFinite(maxBudgetUsd) || maxBudgetUsd <= 0 || maxBudgetUsd > 1000) throw new Error('a model session needs a cost cap: a positive number of dollars (at most 1000)');
   if (model !== undefined && !MODEL.test(String(model))) throw new Error(`the model ${JSON.stringify(String(model).slice(0, 40))} is not a plain model alias or id`);
-  const args = ['-p', '--output-format', 'json', '--max-budget-usd', String(maxBudgetUsd), '--tools', '', '--disable-slash-commands', '--strict-mcp-config', '--no-session-persistence', '--json-schema', JSON.stringify(DRAFT_SCHEMA)];
+  const args = ['-p', '--output-format', 'json', '--max-budget-usd', String(maxBudgetUsd), '--tools', '', '--disable-slash-commands', '--strict-mcp-config', '--no-session-persistence', '--json-schema', JSON.stringify(schema)];
   if (model !== undefined) args.push('--model', String(model));
   if (turnsVerified === true && Number.isInteger(maxTurns) && maxTurns > 0) args.push('--max-turns', String(maxTurns));
   assertSafeArgs(args);
