@@ -44,6 +44,7 @@ async function approveQuarantineProposal({ opts, runId, led, env, now, stderr, g
     guard = writeGuard({ env, configPath: opts.config, cwd });
     // a person's approval is the authority a `propose` tier waits for; it is not a way past `off`, the kill switch or the inline boundary. Checked before anything is decided or built
     const may = guard.check(['quarantine'], { approved: true });
+    if (may.code === 'HALTED') { try { led.ledger.audit(runId, 'halt', { source: may.source, action: 'quarantine', program: 'approve.js' }); } catch (e) { stderr.write(`approve.js: ledger: ${e.message}\n`); } }
     if (!may.ok) throw Object.assign(new Error(`${may.reason}. Nothing was approved or built`), { code: may.code });
   }
   const run = git || gitRunner(cwd);
@@ -79,7 +80,13 @@ async function main({ argv = process.argv.slice(2), env = process.env, stdout = 
     if (n === QUARANTINE) { out({ ok: true, data: await approveQuarantineProposal({ opts, runId, led, env, now, stderr, gh, git }) }); return 0; }
     // rejecting touches no tracker, so it needs no credentials
     const adapter = opts.reject ? null : connect({ configPath: opts.config, source: opts.source, baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs, env, fetch });
-    const data = await approve({ ledger: led.ledger, runId, n, adapter, reject: opts.reject === true, confirm: opts.confirm, now, by: env.USER || env.USERNAME, warn: (m) => stderr.write(`approve.js: ${m}\n`) });
+    const guard = opts.reject ? null : writeGuard({ env, configPath: opts.config, cwd: path.resolve(opts.cwd || process.cwd()) });
+    const mayWrite = guard ? (actions) => {
+      const may = guard.check(actions, { approved: true });
+      if (may.code === 'HALTED') { try { led.ledger.audit(runId, 'halt', { source: may.source, action: actions.join('+'), program: 'approve.js' }); } catch (e) { stderr.write(`approve.js: ledger: ${e.message}\n`); } }
+      return may;
+    } : undefined;
+    const data = await approve({ ledger: led.ledger, runId, n, adapter, mayWrite, reject: opts.reject === true, confirm: opts.confirm, now, by: env.USER || env.USERNAME, warn: (m) => stderr.write(`approve.js: ${m}\n`) });
     out({ ok: true, data });
     return 0;
   } catch (err) {

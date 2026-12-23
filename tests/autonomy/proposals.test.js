@@ -51,7 +51,7 @@ const readProposal = (w, n, runId = 'run-1') => JSON.parse(fs.readFileSync(path.
 const writeProposal = (w, n, doc, runId = 'run-1') => fs.writeFileSync(path.join(dirOf(w, runId), `${n}.json`), JSON.stringify(doc, null, 2));
 const auditOf = (w, type) => w.ledger.readAudit().events.filter((e) => e.type === type);
 const hashOf = (w, n) => { try { return readProposal(w, n).inputHash; } catch { return undefined; } }; // what a person would copy from propose.js's output
-const approve = (w, n, over = {}) => proposals.approve({ ledger: w.ledger, runId: 'run-1', n, adapter: w.adapter, now: () => T0, by: 'jo', confirm: hashOf(w, n), ...over });
+const approve = (w, n, over = {}) => proposals.approve({ ledger: w.ledger, runId: 'run-1', n, adapter: w.adapter, now: () => T0, by: 'jo', confirm: hashOf(w, n), mayWrite: () => ({ ok: true }), ...over });
 const rejectedWith = async (promise, code) => assert.rejects(promise, (e) => e.code === code, `expected ${code}`);
 
 describe('propose: what is written, and what is not', () => {
@@ -309,7 +309,7 @@ describe('approve: a person says yes and it happens once', () => {
     const w = setup();
     proposals.propose({ plan: planOf([bugAction()]), ledger: w.ledger, tiers: w.resolved, drafts: { [TOKEN]: draft() }, now: () => T0 });
     const broken = { ...w.ledger, audit: () => { throw new Error('disk full'); } };
-    await assert.rejects(proposals.approve({ ledger: broken, runId: 'run-1', n: 1, adapter: w.adapter, now: () => T0, recheck: ok, confirm: hashOf(w, 1) }), /disk full/);
+    await assert.rejects(proposals.approve({ ledger: broken, runId: 'run-1', n: 1, adapter: w.adapter, now: () => T0, recheck: ok, confirm: hashOf(w, 1), mayWrite: () => ({ ok: true }) }), /disk full/);
     assert.equal(w.mock.createdItems().length, 0);
   });
 });
@@ -428,6 +428,115 @@ describe('review findings: what a hostile or hurried caller could still try', ()
     const v = setup();
     assert.throws(() => proposals.propose({ plan: planOf([bugAction(), { token: 'x' }]), ledger: v.ledger, tiers: v.resolved, drafts: { [TOKEN]: draft() }, now: () => T0 }), (e) => e.code === 'USAGE');
     assert.equal(fs.existsSync(dirOf(v)), false, 'nothing was written before the plan was found to be bad');
+  });
+});
+
+describe('approve: a yes is not a way past off or the kill switch', () => {
+  const COMMENT = commentAction('7');
+  const REPORT = { step: 'post-report', commentInput: { id: '7', body: 'Summary.', idempotencyKey: 'report-0123456789abcdef' } };
+  const proposed = (action) => {
+    const w = setup();
+    proposals.propose({ plan: planOf([action]), ledger: w.ledger, tiers: w.resolved, drafts: { [TOKEN]: draft() }, report: true, now: () => T0 });
+    return { w, n: action.step === 'post-report' ? proposals.REPORT_N : 1 };
+  };
+  const writes = (w) => w.mock.calls.filter((c) => c.method !== 'GET');
+  // the real command, with the real guard: the config says which tier, the environment says whether the switch is on
+  const command = async (w, n, { actions, env = {}, argv = [] } = {}) => {
+    if (actions) fs.writeFileSync(w.config, JSON.stringify({ ...JSON.parse(fs.readFileSync(w.config, 'utf8')), autonomy: { actions } }));
+    const out = [];
+    const code = await approveMain({
+      argv: ['run-1', String(n), ...(argv.includes('--reject') ? [] : ['--confirm', hashOf(w, n).slice(0, 12)]), '--config', w.config, '--base-url', w.mock.baseUrl, '--cwd', w.dir, ...argv],
+      env: { ...w.env, ...env }, fetch: w.mock.fetch, now: () => T0, stdin: { isTTY: true }, stdout: { write: (s) => out.push(s) }, stderr: { write: () => {} },
+    });
+    return { code, body: out.length ? JSON.parse(out.join('')) : null };
+  };
+
+  for (const [name, action, offs] of [['a bug', bugAction(), ['fileBug']], ['a comment on a bug', COMMENT, ['fileBug', 'postResults']], ['a run summary', REPORT, ['postResults']]]) {
+    for (const off of offs) {
+      test(`${name} is not written while ${off} is off`, async () => {
+        const { w, n } = proposed(action);
+        const r = await command(w, n, { actions: { [off]: 'off' } });
+        assert.deepEqual([r.code, r.body.error.code], [1, 'TIER_OFF']);
+        assert.equal(writes(w).length, 0);
+        assert.equal(auditOf(w, 'approval').length, 0, 'and no approval is recorded');
+      });
+    }
+  }
+
+  test('a run summary does not wait on fileBug, which does not govern it', async () => {
+    const { w, n } = proposed(REPORT);
+    const asked = [];
+    await proposals.approve({ ledger: w.ledger, runId: 'run-1', n, adapter: w.adapter, now: () => T0, confirm: hashOf(w, n), mayWrite: (a) => { asked.push(a); return { ok: false, code: 'TIER_OFF', reason: 'r' }; } }).catch(() => {});
+    assert.deepEqual(asked, [['postResults']]);
+  });
+
+  test('the kill switch stops an approval, from the environment and from a .qa-halt file', async () => {
+    const a = proposed(bugAction());
+    assert.equal((await command(a.w, a.n, { env: { QA_KILL: '1' } })).body.error.code, 'HALTED');
+    const b = proposed(bugAction());
+    fs.writeFileSync(path.join(b.w.dir, '.qa-halt'), '');
+    assert.equal((await command(b.w, b.n)).body.error.code, 'HALTED');
+    assert.equal(writes(a.w).length + writes(b.w).length, 0);
+    assert.deepEqual(auditOf(a.w, 'halt').map((e) => [e.program, e.action]), [['approve.js', 'fileBug']], 'the halt is on record');
+  });
+
+  test('--cwd cannot hide a .qa-halt where the command is run', async () => {
+    const { w, n } = proposed(bugAction());
+    const here = fs.mkdtempSync(path.join(w.dir, 'here-'));
+    fs.writeFileSync(path.join(here, '.qa-halt'), '');
+    const back = process.cwd();
+    process.chdir(here);
+    try { assert.equal((await command(w, n)).body.error.code, 'HALTED'); } finally { process.chdir(back); }
+    assert.equal(writes(w).length, 0);
+  });
+
+  test('an inline context may not write, approved or not', async () => {
+    const { w, n } = proposed(bugAction());
+    assert.equal((await command(w, n, { env: { QA_CONTEXT_MODE: 'inline' } })).body.error.code, 'INLINE_CONTEXT');
+    assert.equal(writes(w).length, 0);
+  });
+
+  test('a halt that arrives during the tracker recheck records no approval and writes nothing', async () => {
+    const { w, n } = proposed(bugAction());
+    let halted = false;
+    const mayWrite = () => (halted ? { ok: false, code: 'HALTED', reason: 'on' } : { ok: true });
+    await rejectedWith(approve(w, n, { mayWrite, recheck: async () => { halted = true; return { ok: true }; } }), 'HALTED');
+    assert.equal(auditOf(w, 'approval').length, 0);
+    assert.equal(writes(w).length, 0);
+  });
+
+  test('retrying an approval already given is stopped by the switch too', async () => {
+    const { w, n } = proposed(bugAction());
+    const flaky = { ...w.adapter, createBug: async () => { throw new TrackerError('NETWORK', 'down'); } };
+    await rejectedWith(approve(w, n, { adapter: flaky, recheck: async () => ({ ok: true }) }), 'NETWORK');
+    await rejectedWith(approve(w, n, { mayWrite: () => ({ ok: false, code: 'HALTED', reason: 'on' }) }), 'HALTED');
+    assert.equal(writes(w).length, 0);
+  });
+
+  test('editing the file\'s step does not change which tier governs the write', async () => {
+    const { w, n } = proposed(COMMENT);
+    writeProposal(w, n, { ...readProposal(w, n), step: 'post-report' });
+    const r = await command(w, n, { actions: { fileBug: 'off' } });
+    assert.equal(r.body.error.code, 'TIER_OFF');
+    assert.equal(writes(w).length, 0);
+  });
+
+  test('with no gate nothing is written: a caller cannot forget it', async () => {
+    const { w, n } = proposed(bugAction());
+    await rejectedWith(approve(w, n, { mayWrite: undefined }), 'NO_GATE');
+    assert.equal(writes(w).length, 0);
+  });
+
+  test('rejecting is still allowed while halted and off: it writes nothing', async () => {
+    const { w, n } = proposed(bugAction());
+    const r = await command(w, n, { actions: { fileBug: 'off' }, env: { QA_KILL: '1' }, argv: ['--reject'] });
+    assert.deepEqual([r.code, r.body.data.status], [0, 'rejected']);
+  });
+
+  test('rejecting needs no gate: it works with an autonomy block that cannot be read', async () => {
+    const { w, n } = proposed(bugAction());
+    const r = await command(w, n, { actions: { fileBug: 'nonsense' }, argv: ['--reject'] });
+    assert.deepEqual([r.code, r.body.data.status], [0, 'rejected']);
   });
 });
 
