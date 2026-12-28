@@ -1,14 +1,14 @@
 {
   "lines": {
-    ".claude/commands/run-and-triage.md": [
+    "commands/run-and-triage.md": [
       "never promote a `propose` to an action.**",
       "   `testFramework.type` is unset), run the production guard (stop if `testEnvironmentBaseUrl` matches a production",
       "   pattern), and confirm the target environment with the engineer before running anything.",
       "   only file you write. Never capture from production.",
       "| `step` | What it means | What you do |",
-      "| `file-bug` | a real product bug, nothing on file | delegate to the **Bug-reporter** agent (below) |",
-      "| `file-regression` | the only matching report was closed **as fixed**: the defect came back | delegate to **Bug-reporter**; the new bug must link the closed one (`regressionOf`) |",
-      "| `comment-existing` | an **open** report already covers it | show the user the comment (`commentInput.body`) and the existing report; **only on their yes**, run `node scripts/tracker/cli.js comment --input-file qa-results/comments/<token>.json` (the action's `commentInputFile`: the plan already wrote it, so you write nothing) |",
+      "| `file-bug` | a real product bug, nothing on file | delegate to the **qa:Bug-reporter** agent (below) |",
+      "| `file-regression` | the only matching report was closed **as fixed**: the defect came back | delegate to **qa:Bug-reporter**; the new bug must link the closed one (`regressionOf`) |",
+      "| `comment-existing` | an **open** report already covers it | show the user the comment (`commentInput.body`) and the existing report; **only on their yes**, run `qa tracker comment --input-file qa-results/comments/<token>.json` (the action's `commentInputFile`: the plan already wrote it, so you write nothing) |",
       "| `report-dismissed` | the only report with this fingerprint was closed **without a fix** (won't fix, not planned, duplicate…) | **report only**: say which report and how it was closed. File nothing and comment on nothing: this is not a regression of a fix. If the user thinks that decision was wrong, they re-open it themselves. |",
       "| `duplicate-in-run` | the same defect as another failure in this run | nothing: it is covered by `duplicateOf` |",
       "| `propose-test-fix` | the test is stale or crashed (a test-bug) | **report**: the cause and the `proposal` (the exact id rename, when there is one). **You edit nothing.** If the output has a `heal` section, see \"Self-heal results\" below. |",
@@ -21,14 +21,14 @@
       "| `nothing-to-heal` | no locator for the old id was found in the allowed directories | report `heal.reason`; the verdict stays a proposal |",
       "| `refused` | it did not start: dirty tree, detached HEAD, a cap exceeded, an unsafe id, an untracked or ignored file that also needs the rename, a file that is not valid UTF-8, renames that would rewrite each other, a report that is not what the classifier would have produced, … Nothing was changed | report `heal.reason`; leave the verdict as a proposal. **Do not retry, and do not edit by hand.** |",
       "| `reverted` | it started, but validation failed (or it was interrupted), and it put everything back | report `heal.reason`. **If `heal.restored` is `false`, say so first**: the repository is not as it was found; give the user `heal.problems` verbatim and tell them to run `git status` and `git branch` before doing anything else; leave the verdict as a proposal. **Do not retry, and do not edit by hand.** |",
-      "`/file-bug` pipeline, including its human review gate; relay any approval request to the user and wait."
+      "`/qa:file-bug` pipeline, including its human review gate; relay any approval request to the user and wait."
     ],
-    ".claude/agents/QA-run-orchestrator.md": [
+    "agents/QA-run-orchestrator.md": [
       "tools: Read, Bash, Grep, Glob, Agent, AskUserQuestion",
       "model: opus",
       "maxTurns: 60",
       "only. Never touch a production URL.",
-      "   never start any agent except `Bug-reporter` for a `file-bug` or `file-regression` step, and never `git commit` or `git push` on your own. A stale",
+      "   never start any agent except `qa:Bug-reporter` for a `file-bug` or `file-regression` step, and never `git commit` or `git push` on your own. A stale",
       "   branch, and only on the user's explicit yes after they have seen the diff. Only `product-bug` verdicts ever become bug reports, and only",
       "3. **Nothing from a failure goes on a command line.** A test title, an error message or a selector can hold a quote or `$(...)`.",
       "warnings, tracker failures, and results you could not trust (exit 3). Never fabricate a verdict, a reproduction or an"
@@ -46,15 +46,15 @@
       "- Never present a `propose` as a decision. Say \"proposed\" and what you would need to be sure.",
       "- Never run anything against production (the production protection layers still apply)."
     ],
-    ".claude/commands/file-bug.md": [
+    "commands/file-bug.md": [
       "**PRODUCTION PROHIBITION — ABSOLUTE.** Reproduction happens against `environments.testEnvironmentBaseUrl` only. If the failure was observed on production, reproduce it on staging — never touch the production URL.",
       "**Wait for the user's response. Do NOT file anything until they explicitly approve.** Apply any feedback and re-present until approved."
     ]
   },
   "sha256": {
-    ".claude/commands/run-and-triage.md": "95fff1c84f8e0002b05ac78c19af4a0822b082971832fec17eaf7f938fb68331",
-    ".claude/agents/QA-run-orchestrator.md": "af5e38facde1c8481d434204be85d23effc49dfdeea10807c6b59d1f6bf1ba0b",
+    "commands/run-and-triage.md": "126f3367e3f35a7982f416d94e8fe180ed59eb1a48f16f2180e9db74a8bda1df",
+    "agents/QA-run-orchestrator.md": "e0f9a08232c7c1619aa52cf1a9b23d28c7a9ffad73bb17cdcfabd5de77c04174",
     ".claude/memory/failure-triage-rules.md": "d6731d4ef6bda1435020b0f957ba3f8cb72943008cba0fb9d3bc6c3fe0be079e",
-    ".claude/commands/file-bug.md": "ed9ec301e0ec45407139e5c8d9a7773ece3073bf628c0bddc4601036141197c4"
+    "commands/file-bug.md": "d4a15ec3135baca53a4c7279cb577cbe5c117c1aa9cd3b520342d9832fbbe4aa"
   }
 }

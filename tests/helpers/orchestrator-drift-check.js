@@ -1,4 +1,4 @@
-// .claude/commands/run-and-triage.md and .claude/agents/QA-run-orchestrator.md tell a model exactly how to drive
+// commands/run-and-triage.md and agents/QA-run-orchestrator.md tell a model exactly how to drive
 // scripts/triage/*. If the prose and the code drift apart, the model follows the prose and breaks. This checks:
 //   - every `node scripts/<dir>/<script>.js …` line names a real script and only flags that script defines
 //   - the step table lists exactly the steps plan.js can produce (STEPS), no more, no fewer
@@ -20,9 +20,19 @@ const exists = (p) => fs.existsSync(path.join(ROOT, p));
 const problems = [];
 const bad = (m) => problems.push(m);
 
-const CMD = '.claude/commands/run-and-triage.md';
-const AGENT = '.claude/agents/QA-run-orchestrator.md';
-const cmd = read(CMD);
+const CMD = 'commands/run-and-triage.md';
+const AGENT = 'agents/QA-run-orchestrator.md';
+// The plugin's prose calls the scripts through bin/qa; read `qa <command>` as the script it runs.
+const asScripts = (md) => md
+  .replace(/\$\{CLAUDE_PLUGIN_ROOT\}\//g, '')
+  .replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, 'plugin')
+  .replace(/\bqa tracker\b(?![`,])/g, 'node scripts/tracker/cli.js')
+  .replace(/\bqa post-tests\b(?![`,])/g, 'node scripts/tracker/post-tests.js')
+  .replace(/\bqa run\b(?![`,])/g, 'node scripts/results/run.js')
+  .replace(/\bqa report\b(?![`,])/g, 'node scripts/report.js')
+  .replace(/\bqa triage (orchestrate|classify|plan|locators)\b/g, 'node scripts/triage/$1.js')
+  .replace(/\bqa preflight\b(?![`,])/g, 'bash scripts/preflight.sh');
+const cmd = asScripts(read(CMD));
 const agent = read(AGENT);
 const { STEPS } = require(path.join(ROOT, 'scripts/triage/plan.js'));
 const { MAX_RERUNS } = require(path.join(ROOT, 'scripts/triage/orchestrate.js'));
@@ -112,15 +122,15 @@ const marker = (read('scripts/triage/plan.js').match(/`(qa-harness-fingerprint):
 if (!marker) bad('scripts/triage/plan.js no longer emits a "qa-harness-fingerprint:" marker');
 else {
   if (!cmd.includes(`${marker}: <token>`)) bad(`${CMD}: does not tell the model to put "${marker}: <token>" in the bug body`);
-  if (!read('.claude/commands/file-bug.md').includes(`${marker}: <token>`)) bad('.claude/commands/file-bug.md does not know about the fingerprint marker the orchestrator hands over');
+  if (!read('commands/file-bug.md').includes(`${marker}: <token>`)) bad('commands/file-bug.md does not know about the fingerprint marker the orchestrator hands over');
 }
 
 // ── pointers ─────────────────────────────────────────────────────────────────
-for (const f of ['.claude/memory/failure-triage-rules.md', '.claude/memory/ai-usage-rules.md', '.claude/skills/run-tests.md', '.claude/agents/Bug-reporter.md', '.claude/commands/file-bug.md']) {
+for (const f of ['.claude/memory/failure-triage-rules.md', '.claude/memory/ai-usage-rules.md', 'skills/run-tests/SKILL.md', 'agents/Bug-reporter.md', 'commands/file-bug.md']) {
   if (!exists(f)) bad(`a file the prose depends on is missing: ${f}`);
 }
-for (const f of ['.claude/memory/failure-triage-rules.md', '.claude/skills/run-tests.md', '.claude/agents/Bug-reporter.md']) if (!cmd.includes(f.replace(/^\.claude\/agents\//, '').replace(/\.md$/, '')) && !cmd.includes(f)) bad(`${CMD}: no longer points at ${f}`);
-if (!/\*\*Bug-reporter\*\* agent/.test(cmd)) bad(`${CMD}: no longer delegates filing to the Bug-reporter agent`);
+for (const f of ['.claude/memory/failure-triage-rules.md', 'skills/run-tests/SKILL.md', 'agents/Bug-reporter.md']) if (!cmd.includes(f.replace(/^agents\//, '').replace(/\.md$/, '')) && !cmd.includes(f)) bad(`${CMD}: no longer points at ${f}`);
+if (!/\*\*qa:Bug-reporter\*\* agent/.test(cmd)) bad(`${CMD}: no longer delegates filing to the Bug-reporter agent`);
 if (/<key>/.test(cmd)) bad(`${CMD}: uses <key> as a file name or argument — a test key is free text (a slash, a pipe, a quote); use the fingerprint <token>`);
 if (!/--evidence-out/.test(cmd)) bad(`${CMD}: no longer has the locators.js script write the evidence file (--evidence-out)`);
 if (!/commentInputFile/.test(cmd)) bad(`${CMD}: no longer points at the plan's commentInputFile (the plan writes the comment input; the agent has no Write tool)`);
@@ -157,11 +167,11 @@ for (const forbidden of ['Edit', 'Write', 'NotebookEdit']) if (tools.includes(fo
 if (/\bcannot edit files\b/i.test(agent)) bad(`${AGENT}: claims the agent "cannot edit files", but it has Bash, which can — say it is a rule it keeps, not a sandbox`);
 if (!/not a sandbox/i.test(agent)) bad(`${AGENT}: no longer says plainly that the no-editing rule is a rule, not a sandbox (the agent has Bash)`);
 if (!/\bAgent tool\b[^.]*\bWrite and Edit\b/.test(agent.replace(/\s+/g, ' '))) bad(`${AGENT}: no longer says that the Agent tool lets it start agents that DO have Write/Edit (the rule must name Agent as well as Bash)`);
-if (!/never start any agent except \`Bug-reporter\`/.test(agent.replace(/\s+/g, ' '))) bad(`${AGENT}: no longer limits which agents it may start to Bug-reporter`);
+if (!/never start any agent except \`qa:Bug-reporter\`/.test(agent.replace(/\s+/g, ' '))) bad(`${AGENT}: no longer limits which agents it may start to Bug-reporter`);
 if (!/never \`git commit\` or \`git push\`/.test(agent)) bad(`${AGENT}: no longer tells the agent never to commit or push`);
 if (!tools.includes('Agent')) bad(`${AGENT}: needs the Agent tool to hand bugs to Bug-reporter`);
 if (!tools.includes('Bash')) bad(`${AGENT}: needs Bash to run the scripts`);
-if (!agent.includes('.claude/commands/run-and-triage.md')) bad(`${AGENT}: does not point at .claude/commands/run-and-triage.md`);
+if (!agent.includes('commands/run-and-triage.md')) bad(`${AGENT}: does not point at commands/run-and-triage.md`);
 for (const c of [...cmd.matchAll(/`(\*\*✅ [^`]+\*\*)`/g)].map((m) => m[1])) if (!/^\*\*✅ .+\*\*$/.test(c)) bad(`${CMD}: malformed checkpoint ${c}`);
 if (![...cmd.matchAll(/`\*\*✅ [^`]+\*\*`/g)].length) bad(`${CMD}: no checkpoint lines`);
 
@@ -173,7 +183,7 @@ if (![...cmd.matchAll(/`\*\*✅ [^`]+\*\*`/g)].length) bad(`${CMD}: no checkpoin
 // changes no pinned line. So the pins also hold a hash of each whole file, and any change to one of these four files fails the check until a person has read the
 // diff and run `node tests/helpers/orchestrator-drift-check.js --write-pins`. That is deliberate friction: these files ARE the safety policy of an agent that can
 // file bugs.
-const FILEBUG = '.claude/commands/file-bug.md';
+const FILEBUG = 'commands/file-bug.md';
 const RUBRIC = '.claude/memory/failure-triage-rules.md';
 const PIN_SELECTORS = {
   [CMD]: (l) => /^\| `[a-z-]+` \|/.test(l) || /never promote|run the production guard|confirm the target environment|Never capture from production|Only `product-bug` verdicts at or above|relay any approval request|Nothing is filed, commented or edited/.test(l),

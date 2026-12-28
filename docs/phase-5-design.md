@@ -50,7 +50,7 @@ Checked against `main` at `4c598f2` and the installed CLI (2.1.294) before writi
   This is the single most important fact for the exploratory design.
 - **CLI flags that exist** (in `claude --help`): `--allowedTools`, `--disallowedTools`, `--tools`, `--mcp-config`, `--strict-mcp-config`,
   `--max-budget-usd`, `--permission-mode`. `--max-turns` is still not in `--help` (Phase 4 did not pass it; that has not changed).
-- **`/catchup-e2e` is a skill** (`.claude/skills/catchup-e2e.md`) and `/generate-regression-pack` is a command; both are interactive
+- **`/catchup-e2e` is a skill** (`skills/catchup-e2e/SKILL.md`) and `/generate-regression-pack` is a command; both are interactive
   prose for a person, and neither is something an unattended run may execute (Phase 4's "code acts, the model drafts").
 - **Pinned prose** (`/run-and-triage`, `/file-bug`, the orchestrator agent, the triage rubric) needs a human read to change. This design
   does not propose editing any of it; every new behaviour lands in scripts or new files. If a slice finds it must, it says so in its PR.

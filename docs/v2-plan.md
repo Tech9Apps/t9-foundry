@@ -43,7 +43,7 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 > **Status — built and merged (PR #7).** Enforce mode, `scripts/preflight.sh`, hook paths from `$CLAUDE_PROJECT_DIR`, the repaired allowlist with its lint, and Layer 5 parity across frameworks (the bullets below; see `tests/settings-lint.bats` and `tests/preflight.bats`). The same PR added the embedded demo project (`demo/`), which this plan did not list.
 
 - **Hooks resolve from `$CLAUDE_PROJECT_DIR`** in `.claude/settings.json` (F1). Add a bats test that parses `settings.json` and asserts every hook path exists.
-- **Repair the allowlist** (F2): patterns for the new curl flag set, Azure (`-u`), `gh issue comment/create`, and a **lint test** that extracts every `curl`/`gh` line from `.claude/commands/*.md` and asserts it matches an allow rule (extends the existing `wording-lint.bats`).
+- **Repair the allowlist** (F2): patterns for the new curl flag set, Azure (`-u`), `gh issue comment/create`, and a **lint test** that extracts every `curl`/`gh` line from `commands/*.md` and asserts it matches an allow rule (extends the existing `wording-lint.bats`).
 - **Enforce mode** (F3): `productionProtection.mode: "warn" | "enforce"` in the schema. `QA_AUTONOMOUS=1` forces `enforce`. In enforce:
   suspicious-URL heuristic **blocks** (exit 2); empty `prodUrlPatterns` **blocks every command** (a SessionStart hook cannot block a session, so Layer 3 does it); missing/unresolvable `qa-config.json` blocks (the explicit inline-mode carve-out, F6, is a later item below and is not implemented: today an enforce-mode run with no config is simply refused).
   Interactive default stays `warn` (v1 behavior).
@@ -69,7 +69,7 @@ Fix what is wrong today and make unattended runs *safe to attempt*.
 
 1. **Tracker adapters (F5, F7).** Replace curl prose with `scripts/tracker/<source>` commands behind one JSON contract:
    `fetch <id>`, `search <query>`, `create-test`, `link`, `comment`, `create-bug`, each emitting/consuming JSON validated by schemas in `schemas/`.
-   `.claude/commands/*.md` shrink to "call the adapter" (still branch-free). Sources: azure, clickup, github, gitlab, bitbucket (REST) and **jira via REST + `JIRA_API_TOKEN`** for headless; the MCP path stays for interactive Jira.
+   `commands/*.md` shrink to "call the adapter" (still branch-free). Sources: azure, clickup, github, gitlab, bitbucket (REST) and **jira via REST + `JIRA_API_TOKEN`** for headless; the MCP path stays for interactive Jira.
 2. **Mock trackers** in `tests/mocks/` (small Node HTTP servers, one per REST source) with failure injection: 404, 500, timeout, partial batch failure, duplicate create. Adapter bats tests run against them in CI.
 3. **Artifact schemas** (`schemas/*.schema.json`): ticket context, test-keys, bug receipt, run result, ledger record. Validate in tests and at runtime.
 4. **Structured test results.** `scripts/results/run.js --framework <f>` runs the suite with a structured reporter (Playwright `json`, Cypress/pytest/RSpec/WDIO JUnit, Jest `--json`) and `scripts/results/normalize.js` emits one `run-result.schema.json` document. Replaces `--reporter=list` scraping and the Playwright-only restriction.

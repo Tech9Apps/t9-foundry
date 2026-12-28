@@ -358,12 +358,34 @@ const INERT = new Set(['echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 
 // Wrapper commands (`timeout 30 gh issue create`, `xargs -n1 ...`, `find -exec ...`, `sudo`, `su -c`, `trap '...' EXIT`): where the wrapped command starts depends on flags that take
 // values, so every later word is tried as the start of one, and so is every argument that is itself a command line ("git push"). Each level costs depth, and the whole
 // check has a budget, so a chain of wrappers cannot make the gate slow enough to be timed out.
-function classifyLauncher(rest, out, depth) {
+function classifyLauncher(program, rest, out, depth) {
   const firstCandidate = rest.findIndex((w) => !w.startsWith('-') && !/^\d+(\.\d+)?[smhd]?$/.test(w) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
   for (let i = 0; i < rest.length; i += 1) {
+    if (isQaCli(rest[i]) && runsQa(program, rest, i)) out.push(qaFinding());
     classifyWords(rest.slice(i), out, depth + 1, i !== firstCandidate, true); // flat: every later start is tried here, so a chain of wrappers needs no recursion
     if (/\s/.test(rest[i])) walk(rest[i], depth + 1, out);
   }
+}
+
+// `qa` (bin/qa, the plugin's entry to the harness scripts) reaches the tracker under a name this gate does not classify, and refuses an unattended run only by
+// reading QA_AUTONOMOUS, which the command itself can reset. So an unattended run does not run it at all, under any spelling.
+const isQaCli = (w) => path.posix.basename(normalizePath(w)).toLowerCase() === 'qa';
+const QA_SUBCOMMANDS = new Set(['tracker', 'post-tests', 'prereqs', 'run', 'normalize', 'report', 'preflight', 'triage', 'validate']);
+const WRAPPERS = new Set(['env', 'timeout', 'gtimeout', 'nohup', 'nice', 'sudo', 'doas', 'command', 'exec', 'builtin', 'time', 'xargs', 'stdbuf', 'setsid', 'npx', 'caffeinate', 'ionice', 'watch']);
+const qaFinding = () => finding([], 'qa', 'cli', { deny: 'qa' });
+// flags whose value names a folder or a package, and the tools whose later words are their own names for things (a script, a target, a service)
+const NAME_VALUE_FLAGS = new Set(['-C', '-w', '--prefix', '--filter', '--cwd', '--workspace']);
+const OWN_NAMES = new Set(['npm', 'pnpm', 'yarn', 'make', 'docker']);
+// Does the launcher `program rest...` run rest[i], a word named qa, as a command?
+function runsQa(program, rest, i) {
+  const prev = rest[i - 1] || '';
+  if (NAME_VALUE_FLAGS.has(prev)) return false;
+  if (/^-[vV]$/.test(prev) && (rest[i - 2] === 'command' || (i === 1 && program === 'command'))) return false; // `command -v qa` only looks it up
+  if (/^-(exec|execdir|ok|okdir)$/.test(prev)) return true;
+  // a wrapper with only options, their values, assignments, numbers and further wrappers before it
+  const plain = (w, j) => w.startsWith('-') || (rest[j - 1] || '').startsWith('-') || WRAPPERS.has(path.posix.basename(w)) || /^([A-Za-z_][A-Za-z0-9_]*=.*|\d+(\.\d+)?[smhd]?)$/.test(w);
+  if (WRAPPERS.has(program) && rest.slice(0, i).every(plain)) return true;
+  return QA_SUBCOMMANDS.has(rest[i + 1]) && ![program, ...rest.slice(0, i)].some((w) => OWN_NAMES.has(path.posix.basename(w)));
 }
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'csh', 'tcsh']);
@@ -381,6 +403,7 @@ function classifyShell(program, rest, out, depth) {
   }
   const pos = positionals(rest, new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file']));
   if (pos.some((w) => /[*?[]/.test(w))) { out.push(finding([], program, 'glob', { deny: 'unresolved' })); return; } // bash scripts/run-aut*.sh: the file that runs cannot be read from the command
+  if (pos.length && isQaCli(pos[0])) { out.push(qaFinding()); return; } // bash bin/qa
   if (pos.some((w) => { const sc = scriptFor(w); return sc && sc.id === 'launch'; })) { out.push(finding([], program, 'launch', { deny: 'launcher' })); return; } // bash scripts/run-autonomous.sh
   // commands from a pipe, a here-string, a process substitution or a file redirected in (`bash <<< "..."`, `bash <(...)`, `bash /dev/stdin`) are never seen by this gate
   if (pos.length === 0 || rest.includes('-s') || rest.some((w) => /^\d*</.test(w)) || pos.some((w) => isDynamic(w) || STDIN_SCRIPT.test(w))) out.push(finding([], program, 'stdin', { deny: 'stdin-shell' }));
@@ -522,10 +545,12 @@ function classifyWords(words, out, depth, lenient = false, flat = false) {
   const program = path.posix.basename(cmd);
   const touched = touchesProtected(program, w);
   if (touched) { out.push(finding([], program, touched === 'protected' ? 'protected' : 'path', { deny: touched })); return; }
+  if (isQaCli(cmd) && !flat) { out.push(qaFinding()); return; } // behind a wrapper, classifyLauncher decides
   if (SHELLS.has(program)) classifyShell(program, rest, out, depth);
   else if (program === 'eval') walk(rest.join(' '), depth + 1, out);
   else if (program === 'source' || program === '.') {
-    if (rest.some((a) => isDynamic(a) || STDIN_SCRIPT.test(a))) out.push(finding([], program, 'stdin', { deny: 'stdin-shell' }));
+    if (rest.length && isQaCli(rest[0])) out.push(qaFinding()); // . bin/qa
+    else if (rest.some((a) => isDynamic(a) || STDIN_SCRIPT.test(a))) out.push(finding([], program, 'stdin', { deny: 'stdin-shell' }));
     else if (rest.some((a) => { const sc = scriptFor(a); return sc && sc.id === 'launch'; })) out.push(finding([], program, 'launch', { deny: 'launcher' })); // source scripts/run-autonomous.sh
   }
   else if (NODE_LIKE.has(program)) classifyNode(program, rest, out, lenient);
@@ -538,7 +563,7 @@ function classifyWords(words, out, depth, lenient = false, flat = false) {
     if (Object.hasOwn(PUBLISHERS, program) && (rest.some((a) => PUBLISHERS[program].has(a)) || rest.includes('--push'))) out.push(finding([], program, 'publish', { deny: 'publish' }));
     if (/^(python3?|ruby|perl)$/.test(program) && rest.some((a) => /^(-m|--module)$/.test(a)) && rest.includes('twine')) out.push(finding([], 'twine', 'upload', { deny: 'publish' }));
     if (program === 'alias') for (const x of rest) { const eq = x.indexOf('='); if (eq > 0) walk(x.slice(eq + 1), depth + 1, out); } // an alias's value is a command line
-    if (!INERT.has(program) && !flat) classifyLauncher(rest, out, depth);
+    if (!INERT.has(program) && !flat) classifyLauncher(program, rest, out, depth);
   }
 }
 
@@ -638,6 +663,9 @@ function decide({ command, env = process.env, configPath, cwd = process.cwd() } 
       why = mode === 'inline'
         ? `this run's context was resolved inline (no qa-config.json production patterns), so it may draft manual tests and nothing else: ${label} (${f.program} ${f.op || ''}) is not allowed`
         : `QA_CONTEXT_MODE=${JSON.stringify(mode)} is not a mode this gate knows`;
+    } else if (f.deny === 'qa') {
+      code = 'QA_CLI';
+      why = '`qa` is for interactive sessions only: an autonomous run calls the harness scripts it is allowed to by their own paths, so the gate can see what they write';
     } else if (f.deny === 'publish') {
       code = 'PUBLISH';
       why = `${f.program} ${f.op || ''} publishes to a remote. A shell command never does that in an autonomous run: a heal is published by scripts/autonomy/publish-heal.js, which refuses any branch outside qa/ and any default branch`;

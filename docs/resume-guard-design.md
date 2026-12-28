@@ -43,7 +43,7 @@ Does not:
 - Cover two processes that do not share a ledger (two machines, or a lost `.qa-ledger/`). With no record of the earlier attempt there is nothing to anchor on. This stays the
   honest limit already in [phase-3-design.md](./phase-3-design.md) and [tracker-adapters.md](./tracker-adapters.md).
 - Measure any tracker's lag. That needs a token per tracker and `smoke.js`.
-- Edit `.claude/commands/*` or `.claude/memory/failure-triage-rules.md`, so the pinned safety policy needs no re-pin. The agent sees a normal result with one extra field and warning.
+- Edit `commands/*` or `.claude/memory/failure-triage-rules.md`, so the pinned safety policy needs no re-pin. The agent sees a normal result with one extra field and warning.
 
 ## Design
 

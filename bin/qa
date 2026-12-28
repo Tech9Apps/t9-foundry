@@ -11,6 +11,12 @@ usage() {
 usage: qa <command> [args]
   tracker <subcommand> ...   read or write the configured tracker (scripts/tracker/cli.js)
   post-tests ...             post a ticket's reviewed test cases (scripts/tracker/post-tests.js)
+  run ...                    run the test suite and normalize its results (scripts/results/run.js)
+  normalize ...              normalize an existing test report (scripts/results/normalize.js)
+  triage <step> ...          orchestrate | classify | plan | locators (scripts/triage/)
+  report ...                 summarize a recorded run (scripts/report.js)
+  preflight ...              check this project's configuration (scripts/preflight.sh)
+  validate <config.json>     check a config file against the schema
   prereqs                    check the tools this machine needs
 USAGE
 }
@@ -38,6 +44,22 @@ shift
 case "$command" in
   tracker) exec node "$root/scripts/tracker/cli.js" "$@" ;;
   post-tests) exec node "$root/scripts/tracker/post-tests.js" "$@" ;;
+  run) exec node "$root/scripts/results/run.js" "$@" ;;
+  normalize) exec node "$root/scripts/results/normalize.js" "$@" ;;
+  report) exec node "$root/scripts/report.js" "$@" ;;
+  triage)
+    case "${1:-}" in
+      orchestrate|classify|plan|locators) step="$1"; shift; exec node "$root/scripts/triage/$step.js" "$@" ;;
+      *) echo "qa: unknown triage step" >&2; usage; exit 2 ;;
+    esac ;;
+  preflight) QA_SKILL_PREFIX="qa:" exec bash "$root/scripts/preflight.sh" --project "$PWD" "$@" ;;
+  validate)
+    [ $# -eq 1 ] && [ -f "$1" ] || { echo "usage: qa validate <config.json>" >&2; exit 2; }
+    # An installed plugin has no node_modules, so without ajv only the required sections are checked, and it says so.
+    if [ -d "$root/tests/node_modules/ajv" ]; then exec node "$root/tests/validate-schema.js" "$1"; fi
+    jq -e '[has("project","ticketSource","codeRepository","environments","productionProtection")] | all' "$1" >/dev/null \
+      || { echo "qa: $1 is not JSON or lacks a required section" >&2; exit 1; }
+    echo "qa: required sections present (full schema check not available in an installed plugin)" ;;
   prereqs) exec bash "$root/scripts/check-prereqs.sh" "$@" ;;
   help|-h|--help) usage; exit 0 ;;
   *) echo "qa: unknown command" >&2; usage; exit 2 ;;

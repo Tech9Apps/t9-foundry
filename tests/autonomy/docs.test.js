@@ -19,9 +19,9 @@ const AUTONOMY = read('docs/autonomy.md');
 const PROD = read('docs/prod-safety.md');
 const README = read('README.md');
 const CLAUDE = read('CLAUDE.md');
-const INIT = read('.claude/skills/init.md');
-const RECONFIGURE = read('.claude/skills/reconfigure.md');
-const SETUP_CI = read('.claude/skills/setup-ci.md');
+const INIT = read('skills/init/SKILL.md');
+const RECONFIGURE = read('skills/reconfigure/SKILL.md');
+const SETUP_CI = read('skills/setup-ci/SKILL.md');
 
 // GitHub's rule for the anchor of a heading: lower case, punctuation dropped (not hyphens), spaces to hyphens
 const slug = (h) => h.trim().toLowerCase().replace(/`/g, '').replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');

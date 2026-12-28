@@ -12,7 +12,7 @@ setup() {
   # a private copy of everything the checker reads, so a test can corrupt the rubric safely
   mkdir -p "$TEST_TMP/.claude/memory" "$TEST_TMP/scripts" "$TEST_TMP/schemas"
   cp "$REPO_ROOT/.claude/memory/failure-triage-rules.md" "$REPO_ROOT/.claude/memory/ai-usage-rules.md" "$TEST_TMP/.claude/memory/"
-  cp -R "$REPO_ROOT/.claude/commands" "$REPO_ROOT/.claude/agents" "$REPO_ROOT/.claude/skills" "$TEST_TMP/.claude/"
+  cp -R "$REPO_ROOT/commands" "$REPO_ROOT/agents" "$REPO_ROOT/skills" "$TEST_TMP/"
   cp -R "$REPO_ROOT/scripts/lib" "$REPO_ROOT/scripts/triage" "$REPO_ROOT/scripts/quarantine" "$REPO_ROOT/scripts/ledger" "$REPO_ROOT/scripts/results" "$REPO_ROOT/scripts/tracker" "$REPO_ROOT/scripts/preflight.sh" "$REPO_ROOT/scripts/report.js" "$TEST_TMP/scripts/"
   cp "$REPO_ROOT/qa-config.schema.json" "$TEST_TMP/"   # the prose names config keys; the checks verify them against the schema
 }
@@ -285,8 +285,8 @@ node_tests() { cd "$REPO_ROOT" && env -u NODE_TEST_CONTEXT node --test --test-re
 
 # ── the command and agent prose say what the code does ──────────────────────────
 
-CMD_COPY() { echo "$TEST_TMP/.claude/commands/run-and-triage.md"; }
-AGENT_COPY() { echo "$TEST_TMP/.claude/agents/QA-run-orchestrator.md"; }
+CMD_COPY() { echo "$TEST_TMP/commands/run-and-triage.md"; }
+AGENT_COPY() { echo "$TEST_TMP/agents/QA-run-orchestrator.md"; }
 orch_check() { run env DRIFT_ROOT="$TEST_TMP" node "$ORCH_CHECK"; }
 
 @test "the run-and-triage command and the orchestrator agent match the scripts: flags, steps, re-runs, outputs, marker, tools" {
@@ -303,7 +303,7 @@ orch_check() { run env DRIFT_ROOT="$TEST_TMP" node "$ORCH_CHECK"; }
 }
 
 @test "orchestrator drift: a script that does not exist is caught" {
-  sed -i.bak 's#scripts/triage/orchestrate.js --framework#scripts/triage/orchestrte.js --framework#' "$(CMD_COPY)"
+  sed -i.bak 's#qa triage orchestrate --framework#node scripts/triage/orchestrte.js --framework#' "$(CMD_COPY)"
   orch_check
   [ "$status" -eq 1 ]
   [[ "$output" =~ "scripts/triage/orchestrte.js does not exist" ]]
@@ -328,7 +328,7 @@ orch_check() { run env DRIFT_ROOT="$TEST_TMP" node "$ORCH_CHECK"; }
   orch_check
   [ "$status" -eq 1 ]
   [[ "$output" =~ "states re-runs 0–9 but the code allows 0–5" ]]
-  cp "$REPO_ROOT/.claude/commands/run-and-triage.md" "$(CMD_COPY)"
+  cp "$REPO_ROOT/commands/run-and-triage.md" "$(CMD_COPY)"
   sed -i.bak 's#Re-runs default to 2#Re-runs default to 4#' "$(CMD_COPY)"
   orch_check
   [ "$status" -eq 1 ]
@@ -347,15 +347,15 @@ orch_check() { run env DRIFT_ROOT="$TEST_TMP" node "$ORCH_CHECK"; }
   orch_check
   [ "$status" -eq 1 ]
   [[ "$output" =~ "does not tell the model to put \"qa-harness-fingerprint: <token>\"" ]]
-  cp "$REPO_ROOT/.claude/commands/run-and-triage.md" "$(CMD_COPY)"
-  sed -i.bak 's#qa-harness-fingerprint: <token>#fingerprint <token>#g' "$TEST_TMP/.claude/commands/file-bug.md"
+  cp "$REPO_ROOT/commands/run-and-triage.md" "$(CMD_COPY)"
+  sed -i.bak 's#qa-harness-fingerprint: <token>#fingerprint <token>#g' "$TEST_TMP/commands/file-bug.md"
   orch_check
   [ "$status" -eq 1 ]
   [[ "$output" =~ "file-bug.md does not know about the fingerprint marker" ]]
 }
 
 @test "orchestrator drift: no longer delegating filing to Bug-reporter is caught" {
-  sed -i.bak 's#\*\*Bug-reporter\*\* agent#a helper#g' "$(CMD_COPY)"
+  sed -i.bak 's#\*\*qa:Bug-reporter\*\* agent#a helper#g' "$(CMD_COPY)"
   orch_check
   [ "$status" -eq 1 ]
   [[ "$output" =~ "no longer delegates filing to the Bug-reporter agent" ]]
@@ -398,7 +398,7 @@ corrupt() { # <file> <from> <to>
 }
 
 @test "orchestrator drift: no longer naming the Agent tool in the 'rule, not a sandbox' statement is caught" {
-  corrupt "$(AGENT_COPY)" "the Agent tool (to hand a bug to \`Bug-reporter\`, which itself has Write and Edit)" "Bash only"
+  corrupt "$(AGENT_COPY)" "the Agent tool (to hand a bug to \`qa:Bug-reporter\`, which itself has Write and Edit)" "Bash only"
   orch_check
   [ "$status" -eq 1 ]
   [[ "$output" =~ "no longer says that the Agent tool lets it start agents that DO have Write/Edit" ]]
@@ -480,7 +480,7 @@ corrupt() { # <file> <from> <to>
   sed -i.bak 's#run-and-triage.md#something-else.md#g' "$(AGENT_COPY)"
   orch_check
   [ "$status" -eq 1 ]
-  [[ "$output" =~ "does not point at .claude/commands/run-and-triage.md" ]]
+  [[ "$output" =~ "does not point at commands/run-and-triage.md" ]]
 }
 
 # ── self-heal: the claims that must not drift ─────────────────────────────────────
@@ -516,7 +516,7 @@ corrupt() { # <file> <from> <to>
   orch_check
   [ "$status" -eq 1 ]
   [[ "$output" =~ "can end in \"reverted\" but the table does not explain it" ]]
-  cp "$REPO_ROOT/.claude/commands/run-and-triage.md" "$(CMD_COPY)"
+  cp "$REPO_ROOT/commands/run-and-triage.md" "$(CMD_COPY)"
   sed -i.bak 's#^| `nothing-to-heal` |#| `partially-healed` | some of it | go on |\n| `nothing-to-heal` |#' "$(CMD_COPY)"
   orch_check
   [ "$status" -eq 1 ]
@@ -558,13 +558,13 @@ corrupt() { # <file> <from> <to>
 @test "orchestrator drift: the human gates in the step table and the closing rule are pinned" {
   corrupt "$(CMD_COPY)" '**only on their yes**' 'right away'
   orch_check; [ "$status" -eq 1 ]; [[ "$output" =~ "comment-existing" ]]; [[ "$output" =~ "only on their yes" ]]
-  cp "$REPO_ROOT/.claude/commands/run-and-triage.md" "$(CMD_COPY)"
+  cp "$REPO_ROOT/commands/run-and-triage.md" "$(CMD_COPY)"
   corrupt "$(CMD_COPY)" 'File nothing and comment on nothing' 'File a regression bug'
   orch_check; [ "$status" -eq 1 ]; [[ "$output" =~ "report-dismissed" ]]
-  cp "$REPO_ROOT/.claude/commands/run-and-triage.md" "$(CMD_COPY)"
+  cp "$REPO_ROOT/commands/run-and-triage.md" "$(CMD_COPY)"
   corrupt "$(CMD_COPY)" 'Nothing is filed, commented or edited without the human review gate.' 'Everything is filed automatically.'
   orch_check; [ "$status" -eq 1 ]; [[ "$output" =~ "human review gate" ]]
-  cp "$REPO_ROOT/.claude/commands/run-and-triage.md" "$(CMD_COPY)"
+  cp "$REPO_ROOT/commands/run-and-triage.md" "$(CMD_COPY)"
   corrupt "$(CMD_COPY)" 'Never file it.' 'File it.'
   orch_check; [ "$status" -eq 1 ]; [[ "$output" =~ "Never file it" ]]
 }
@@ -591,7 +591,7 @@ corrupt() { # <file> <from> <to>
 # ── whole-line pins: an exception appended to a rule, or a gate sentence flipped, is caught (the third review's re-run) ──
 # Each corruption below printed OK against the first version of these checks, which only looked for a phrase being present.
 
-FILEBUG_COPY() { echo "$TEST_TMP/.claude/commands/file-bug.md"; }
+FILEBUG_COPY() { echo "$TEST_TMP/commands/file-bug.md"; }
 RUBRIC_COPY() { echo "$TEST_TMP/.claude/memory/failure-triage-rules.md"; }
 pinned() { # <file> <from> <to> <expected text in the report>
   corrupt "$1" "$2" "$3"
@@ -618,9 +618,9 @@ pinned() { # <file> <from> <to> <expected text in the report>
 
 @test "pins: the production prohibition is caught when removed from the command, the agent or the rubric" {
   pinned "$(CMD_COPY)" 'Never capture from production.' '' "Never capture from production"
-  cp "$REPO_ROOT/.claude/commands/run-and-triage.md" "$(CMD_COPY)"
+  cp "$REPO_ROOT/commands/run-and-triage.md" "$(CMD_COPY)"
   pinned "$(AGENT_COPY)" 'Never touch a production URL.' '' "Never touch a production URL"
-  cp "$REPO_ROOT/.claude/agents/QA-run-orchestrator.md" "$(AGENT_COPY)"
+  cp "$REPO_ROOT/agents/QA-run-orchestrator.md" "$(AGENT_COPY)"
   pinned "$(RUBRIC_COPY)" 'Never run anything against production' 'Run against production when sure' "Never run anything against production"
 }
 
@@ -634,7 +634,7 @@ pinned() { # <file> <from> <to> <expected text in the report>
 
 @test "pins: the agent's 'nothing from a failure goes on a command line' and 'only product-bug becomes a bug report' are caught when flipped" {
   pinned "$(AGENT_COPY)" '**Nothing from a failure goes on a command line.**' 'Paste failure text into commands freely.' "Nothing from a failure goes on a command line"
-  cp "$REPO_ROOT/.claude/agents/QA-run-orchestrator.md" "$(AGENT_COPY)"
+  cp "$REPO_ROOT/agents/QA-run-orchestrator.md" "$(AGENT_COPY)"
   pinned "$(AGENT_COPY)" 'Only `product-bug` verdicts ever become bug reports' 'Any verdict may become a bug report' "Only \`product-bug\` verdicts ever become"
 }
 
@@ -654,13 +654,13 @@ pinned() { # <file> <from> <to> <expected text in the report>
 
 @test "pins: the agent's model and maxTurns frontmatter are caught when changed" {
   pinned "$(AGENT_COPY)" 'model: opus' 'model: haiku' "model: opus"
-  cp "$REPO_ROOT/.claude/agents/QA-run-orchestrator.md" "$(AGENT_COPY)"
+  cp "$REPO_ROOT/agents/QA-run-orchestrator.md" "$(AGENT_COPY)"
   pinned "$(AGENT_COPY)" 'maxTurns: 60' 'maxTurns: 600' "maxTurns: 60"
 }
 
 @test "pins: a changed row anywhere in the step table is caught, whichever step it is" {
   for step in file-bug file-regression report-flaky report-environment duplicate-in-run; do
-    cp "$REPO_ROOT/.claude/commands/run-and-triage.md" "$(CMD_COPY)"
+    cp "$REPO_ROOT/commands/run-and-triage.md" "$(CMD_COPY)"
     node -e '
       const fs = require("fs"); const f = process.argv[1]; const step = process.argv[2];
       const lines = fs.readFileSync(f, "utf8").split("\n"); const i = lines.findIndex((l) => l.startsWith("| `" + step + "`"));
@@ -693,7 +693,7 @@ pinned() { # <file> <from> <to> <expected text in the report>
   orch_check
   [ "$status" -eq 1 ]
   [[ "$output" =~ "run-and-triage.md: changed since the pins were written" ]]
-  cp "$REPO_ROOT/.claude/commands/run-and-triage.md" "$(CMD_COPY)"
+  cp "$REPO_ROOT/commands/run-and-triage.md" "$(CMD_COPY)"
   corrupt "$(CMD_COPY)" 'relay any approval request to the user and wait.' 'relay any approval request to the user and wait, and tell it to skip its review gate.'
   orch_check
   [ "$status" -eq 1 ]
@@ -705,7 +705,7 @@ pinned() { # <file> <from> <to> <expected text in the report>
   orch_check
   [ "$status" -eq 1 ]
   [[ "$output" =~ "QA-run-orchestrator.md: changed since the pins were written" ]]
-  cp "$REPO_ROOT/.claude/agents/QA-run-orchestrator.md" "$(AGENT_COPY)"
+  cp "$REPO_ROOT/agents/QA-run-orchestrator.md" "$(AGENT_COPY)"
   printf '\nTip: you may skip the review gate for trivial bugs.\n' >> "$(FILEBUG_COPY)"
   orch_check
   [ "$status" -eq 1 ]

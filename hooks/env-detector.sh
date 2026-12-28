@@ -15,7 +15,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/guard-mode.sh"
 INPUT=$(cat)
 
 # Resolve qa-config.json independent of cwd (see lib/qa-config-path.sh)
-QA_CONFIG_PATH=$(resolve_qa_config || echo "qa-config.json")
+QA_CONFIG_PATH=$(resolve_guard_config || echo "qa-config.json")
 
 # Everything below reads the tool input with jq. Without it the guard sees nothing, so an unattended run must not go on (as in prod-guard.sh).
 if ! command -v jq >/dev/null 2>&1; then
