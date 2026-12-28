@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# The plugin's one entry point to the harness scripts (docs/plugin-design.md). Claude Code puts bin/ on the path, so a
+# permission rule such as Bash(qa tracker fetch *) keeps matching when the plugin's folder changes with an update.
+#
+# Interactive use only. The unattended gate (hooks/tier-guard.sh) knows scripts by name and would not know this one,
+# so it refuses to run when QA_AUTONOMOUS is set. Unattended runs call the launcher (docs/autonomy.md).
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: qa <command> [args]
+  tracker <subcommand> ...   read or write the configured tracker (scripts/tracker/cli.js)
+  post-tests ...             post a ticket's reviewed test cases (scripts/tracker/post-tests.js)
+  prereqs                    check the tools this machine needs
+USAGE
+}
+
+case "${QA_AUTONOMOUS:-}" in
+  ""|0) ;;
+  *) echo "qa: not for unattended runs (QA_AUTONOMOUS is set); use scripts/run-autonomous.sh" >&2; exit 2 ;;
+esac
+
+# The plugin's root, found from this file so it works through a symlink
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in
+    /*) self="$target" ;;
+    *) self="$(dirname "$self")/$target" ;;
+  esac
+done
+root="$(cd "$(dirname "$self")/.." && pwd)"
+
+if [ $# -eq 0 ]; then usage; exit 2; fi
+command="$1"
+shift
+
+case "$command" in
+  tracker) exec node "$root/scripts/tracker/cli.js" "$@" ;;
+  post-tests) exec node "$root/scripts/tracker/post-tests.js" "$@" ;;
+  prereqs) exec bash "$root/scripts/check-prereqs.sh" "$@" ;;
+  help|-h|--help) usage; exit 0 ;;
+  *) echo "qa: unknown command" >&2; usage; exit 2 ;;
+esac

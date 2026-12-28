@@ -109,14 +109,16 @@ untagged. The launcher, its hooks and its tests must keep passing through the fi
 - Installs carry the whole repository, tests and demo included.
 - The other way to distribute, through claude.ai organization settings, needs an admin and is left for later.
 
-## To confirm before building
+## Confirmed, and still to confirm
 
-A one-day trial with an empty plugin settles these, none of which has been tried:
+A throwaway plugin was run on 2026-12-28 with Claude Code 2.1.294 and `--plugin-dir`. It showed that commands Claude runs find `bin/` on
+their path, that `${CLAUDE_PLUGIN_ROOT}` is substituted in skill content, and that plugin hooks fire with the project, plugin and data
+folders in their environment.
 
-- commands Claude runs find `bin/` on their path;
-- plugin content substitutes `${CLAUDE_PLUGIN_ROOT}` where a skill needs a file;
-- project-scope install and the guards' no-config behaviour work as described;
-- a private marketplace installs with `gh` credentials.
+Still untried, because each changes an engineer's own Claude Code setup:
+
+- a project-scope install, and the guards' behaviour in a project with no config;
+- installing the private marketplace with `gh` credentials.
 
 ## Delivery
 
