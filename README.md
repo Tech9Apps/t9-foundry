@@ -65,14 +65,14 @@ Replace `CLICKUP_TOKEN` with the relevant variable name and `~/.zshrc` with `~/.
 ### Step 1 — Clone this repo
 
 ```bash
-git clone https://github.com/jgifford78/tech9foundry.git
-cd tech9foundry
+git clone https://github.com/Tech9Apps/t9-foundry.git
+cd t9-foundry
 ```
 
 Keep this in its own directory, separate from your application repo. For example:
 ```
 ~/projects/
-  tech9foundry/    ← this repo (the QA workspace)
+  t9-foundry/      ← this repo (the QA workspace)
   my-app/          ← your application repo
 ```
 

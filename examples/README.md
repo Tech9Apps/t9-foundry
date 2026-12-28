@@ -20,8 +20,8 @@ This folder contains everything you need to see the full Tech9 QA Harness workfl
 If you haven't already:
 
 ```bash
-git clone https://github.com/jgifford78/tech9foundry.git
-cd tech9foundry
+git clone https://github.com/Tech9Apps/t9-foundry.git
+cd t9-foundry
 claude
 ```
 
