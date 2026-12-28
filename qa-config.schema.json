@@ -271,6 +271,12 @@
         "cooldownMinutes": { "type": "integer", "minimum": 0, "maximum": 10080, "default": 0, "description": "A run for a ticket (--ticket) is refused (exit 4) if that ticket's last run ended less than this long ago. Needs the run ledger." }
       }
     },
+    "specDrafting": {
+      "type": "object",
+      "description": "Drafting automated tests in an unattended ticket run (docs/phase-7-design.md). ABSENT means no spec is drafted and no extra model session starts; present (as {}) turns it on. It also needs autonomy.actions.draftTests=auto, testFramework.type=playwright and an e2e folder (testOutput.e2eTestsPath, else testFramework.testDir). Drafts are saved as a proposal; approving one builds a local qa/draft-<ticket> branch of *.draft files. Takes no keys yet.",
+      "additionalProperties": false,
+      "properties": {}
+    },
     "autonomy": {
       "type": "object",
       "description": "What an unattended run may do beyond the working tree (docs/phase-4-design.md, \"Tiers and configuration\"). One tier per action: off (never), propose (write what would be done to the ledger's proposals and wait for approval; nothing remote happens) or auto (do it, then audit it). An absent block, or an absent action, is propose: never auto, and never off by the accident of leaving it out. A command-line flag may tighten a tier and never loosen it. Optional.",

@@ -11,6 +11,8 @@
 //   3. ledger budget-check: may a run start, and with what limits                      (a lock or a cooldown is exit 4)
 //   3b. ticket runs only, at draftTests=auto: draft the ticket's manual test cases in one model session with no tools, then post them (postTests=auto) or
 //       propose them (lib/case-stage.js; docs/phase-6-design.md). A failure there is a warning and the tests still run; a halt or the session's cost cap stops the run
+//   3c. ticket runs only, with a `specDrafting` block and draftTests=auto: draft automated tests from those cases in a second such session, given at most half of what is left of the cost
+//       cap, and save what passes the checks as a proposal (lib/spec-stage.js; docs/phase-7-design.md). Nothing is written into the working tree and nothing is pushed
 //   4. orchestrate.js: run, re-run, classify, plan; self-heal only at healTests=auto   (CODE: a green run, or one with nothing to say, starts no model)
 //   5. ONE model session, only if a step needs words (a bug's title and body); no tools; its answer is parsed and checked (lib/headless.js)
 //   6. act.js for the steps whose tier is auto, propose.js for the ones at propose     (act before propose)
@@ -40,6 +42,7 @@ const { writeGuard, strictest } = require('./lib/may-write');
 const { STEP_OP, STEP_ACTIONS, own, capTier } = require('./lib/proposals');
 const { buildClaudeArgs, assertSafeArgs, draftPrompt, parseSession, parseDrafts, MAX_REQUESTS } = require('./lib/headless');
 const { caseStage } = require('./lib/case-stage');
+const { specStage } = require('./lib/spec-stage');
 const { haltSource } = require('../../hooks/lib/tier-guard');
 const { exploreStage, inspect: inspectExplore } = require('../explore/run');
 const { startProxy: realStartProxy } = require('../explore/proxy');
@@ -102,6 +105,7 @@ function parseArgs(argv) {
 
 const stamp = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 const runIdFor = (kind, id, ms) => `auto-${kind}${id === undefined ? '' : `-${String(id).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60)}`}-${stamp(ms)}`;
+const sum = (a, b) => (a === null ? b : b === null ? a : Math.round((a + b) * 1e6) / 1e6);
 const parseDoc = (text) => { try { const d = JSON.parse(String(text)); return d && typeof d === 'object' ? d : null; } catch { return null; } };
 
 async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cwd = process.cwd(), configPath, tierFlags = {}, dryRun = false, skipNetwork = false, quarantineBase, exec, now = Date.now, chooseModel = () => undefined, claudeBin = 'claude', startProxy = realStartProxy }) {
@@ -227,6 +231,21 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
     }
     if (cases.status === 'halted') { await recordSpend(); return done(EXIT.HALTED, { complete: false }); }
     if (cases.status === 'budget') { await recordSpend(); return done(EXIT.BUDGET, { complete: false }); }
+
+    // 3c. specs from those cases
+    const specs = await specStage({
+      ticket: id, runId, runCwd, cfg, config: guard.file, halted, stage, draftTier: tierOf(['draftTests']), casesFile: cases.casesFile, casesState: cases.casesState, availableUsd: remaining,
+      node: (name, file, args) => node(name, script('autonomy', file), args),
+      session: { model: chooseModel('specs'), exec: (args, input) => exec(claudeBin, args, { env: modelEnv(childEnv()), cwd: repoRoot, input, timeoutMs: Math.min(600000, wallMs || 600000) }) },
+    });
+    caseNotes.push(...specs.notes);
+    for (const m of specs.notes) warn(m);
+    if (specs.ran) {
+      Object.assign(spent, { ran: true, costUsd: sum(spent.costUsd, specs.costUsd), turns: sum(spent.turns, specs.turns) });
+      remaining = specs.costUsd === null ? 0 : Math.max(0, Math.round((remaining - specs.costUsd) * 1e6) / 1e6);
+    }
+    if (specs.status === 'halted') { await recordSpend(); return done(EXIT.HALTED, { complete: false }); }
+    if (specs.status === 'budget') { await recordSpend(); return done(EXIT.BUDGET, { complete: false }); }
   }
 
   // 4. the code stages. A green run ends here, with no model. An exploratory run has no test run: its stage is the model with a browser (scripts/explore/run.js).
@@ -295,8 +314,7 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
         try { r = await exec(claudeBin, args, { env: modelEnv(childEnv()), cwd: repoRoot, input: draftPrompt(requests), timeoutMs: 600000 }); } catch (e) { r = { code: 1, stdout: '', stderr: e.message }; }
         stage('draft', r.code);
         const s = parseSession(r.stdout);
-        // added to what the test-case session spent
-        const sum = (a, b) => (a === null ? b : b === null ? a : Math.round((a + b) * 1e6) / 1e6);
+        // added to what the drafting sessions spent
         spent.costUsd = sum(spent.costUsd, s.costUsd); spent.turns = sum(spent.turns, s.turns);
         if (s.stop) { stop = 'budget'; data.complete = false; warn(`the model session stopped at its ${s.stop} cap`); }
         else if (!s.ok) warn(`the model session gave no drafts: ${s.error || String(r.stderr).split('\n')[0] || `exit ${r.code}`}`.slice(0, 300));

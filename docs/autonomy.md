@@ -41,7 +41,7 @@ Every action that writes somewhere other than your working tree has a tier, set 
 
 | Action | Governs | At `auto` |
 |---|---|---|
-| `draftTests` | starting a model session to draft words | the launcher starts a session when a failure needs a bug written, and for a `ticket` run one that drafts the ticket's manual test cases ([below](#test-cases-for-a-ticket)) |
+| `draftTests` | starting a model session to draft words | the launcher starts a session when a failure needs a bug written, and for a `ticket` run one that drafts the ticket's manual test cases ([below](#test-cases-for-a-ticket)) and, with a `specDrafting` block, one that drafts automated tests from them ([below](#automated-tests-for-a-ticket)) |
 | `postTests` | creating test cases on the ticket | the drafted cases are created and linked, once each (ledger keys). **Nobody reviews them first:** setting `auto` is the approval |
 | `postResults` | the run summary: to Slack, and on the ticket for a `ticket` run | both are posted; Slack is failure-only by default, the ticket gets one comment for every run |
 | `fileBug` | filing a bug, or commenting on the one already filed for a failure | bugs are filed once per failure fingerprint |
@@ -66,7 +66,7 @@ bash scripts/run-autonomous.sh nightly -- --framework playwright --spec e2e/chec
 ```
 
 The stages, in order: the kill switch; preflight; the budget check (a lock or a cooldown refuses the run); for a `ticket` run, the
-[test cases](#test-cases-for-a-ticket); the test run, re-runs and triage (plain code, no model); one model session, only if a failure needs a bug written up;
+[test cases](#test-cases-for-a-ticket) and then, if turned on, the [drafted automated tests](#automated-tests-for-a-ticket); the test run, re-runs and triage (plain code, no model); one model session, only if a failure needs a bug written up;
 `act.js` for the actions at `auto`, `propose.js` for those at `propose`; `publish-heal.js`; the report; the budget record. A green run, or one with nothing to
 write up, never starts a model, except a `ticket` run at `draftTests` = `auto`.
 
@@ -76,7 +76,7 @@ Text in a ticket that tells the model to do something has nothing to do it with.
 
 ## Test cases for a ticket
 
-A `ticket` run at `draftTests` = `auto` drafts the ticket's **manual** test cases before the tests run. It does not write automated tests.
+A `ticket` run at `draftTests` = `auto` drafts the ticket's **manual** test cases before the tests run. Automated tests are a [separate stage](#automated-tests-for-a-ticket).
 
 1. **Not drafted twice.** A ticket with posted cases (the run ledger, then the tracker's own marker), or with proposals still waiting for a person, gets no new draft. A ticket
    with no description and no acceptance criteria gets none either: criteria are never invented. An edited ticket is not redrafted: delete its cases on the tracker, then
@@ -103,6 +103,27 @@ by a later run**; the warning names the command that finishes it. A post that pu
 
 The `explore` kind has no test run, so its codes read differently: **0** nothing found (or no `explore` block: it says so and does nothing), **1** something was found (proposed, never filed),
 **2** the session failed or the proof that the guard ran did not hold (its findings are thrown away), **3** halted, **5** the session hit its cost cap. See [Exploratory testing](#exploratory-testing).
+
+## Automated tests for a ticket
+
+Off unless `qa-config.json` has `"specDrafting": {}` (design: [phase-7-design.md](./phase-7-design.md)). **In this version nothing is pushed and no pull request is opened:** drafts wait as a proposal, and approving one builds a local branch.
+
+It needs `draftTests` = `auto`, `testFramework.type` = `playwright`, an e2e folder inside the repository the run is in (`testOutput.e2eTestsPath`, else `testFramework.testDir`) and test cases drafted **in the same run**. After the test cases and before the tests:
+
+1. **Not drafted twice:** not for a ticket whose branch was already built, whose drafts wait for a person, or whose `qa/draft-<ticket>` branch exists locally or as `origin`'s remote-tracking copy. A failed or rejected draft is not retried by a ticket that already has posted cases.
+2. **What the model is sent:** the ticket, this run's test cases, the committed Playwright config, page objects and fixtures, and the source files the test-case session is chosen from, under the same ignore, secret-name, size and masking rules. The session has no tools and is given at most half of what the cases session left of the cost cap.
+3. **Checked by code.** Code chooses every path (`<e2e>/tests/<name>.spec.ts.draft`, or `<e2e>/<name>.spec.ts.draft` when there is no `tests/` folder, and `<e2e>/pages/<name>.page.ts.draft`); a taken path is refused. At most 5 files. A file is dropped whole if it imports anything but `@playwright/test` or a file in the e2e folder, holds any literal URL, a production pattern or what looks like a literal credential (including one to fall back on, `?? 'x'`), takes anything but `test`, `expect` and types from `@playwright/test`, launches or connects to a browser, names a file by an absolute path or one with `..`, puts a name together inside `[...]`, escaped or invisible characters, `require`, a dynamic import, `eval`, `Function`, `fetch`, the `request` fixture or another network call, or uses `process` for anything but `process.env.NAME`. A spec must name a case of this run. **These catch mistakes and crude injection. They are not a sandbox, and nothing checks that a draft even parses.**
+4. **Saved as a proposal.** Nothing is written into the working tree. A person reads and approves it at a terminal:
+
+```bash
+node scripts/autonomy/approve.js <runId> specs --show           # prints the drafted files and the hash of what it shows; decides nothing
+node scripts/autonomy/approve.js <runId> specs --confirm <hash> # builds the local branch qa/draft-<ticket>
+node scripts/autonomy/approve.js <runId> specs --reject
+```
+
+Approving checks the files again and commits them to `qa/draft-<ticket>` on `origin`'s default branch (or `--base REF`) with git plumbing, refusing if the commit holds anything but the approved files, and prints the base ref and sha it built on. That base is this clone's copy: check it against the real remote before pushing. Your checkout, index and `HEAD` are not touched and nothing is pushed. Every file name ends in `.draft`, which no runner picks up; to accept one, rename it without `.draft`, read it and merge it. `draftTests` = `off`, the kill switch or a missing `specDrafting` block refuse approval. The proposal lives in the run ledger, so approve it from a checkout that has that ledger. A run with two different spec proposals on record can only be rejected. A local branch named `qa` has to be renamed first.
+
+A failure here is a warning and the tests still run; the kill switch or the session's cost cap stop the run.
 
 ## Approving a proposal
 
@@ -309,7 +330,8 @@ A halt is written to the audit log. Clearing the switch does not resume a halted
 - `QA_HALT` as a repository variable cannot stop a job already running.
 - Prompt injection through ticket text is **reduced, not eliminated**: the design limits what an injected instruction can do, not whether the model is influenced.
 - The ticket summary is posted only for a `ticket` run (a `pr` run has no tracker ticket) and not on Azure DevOps, whose comments are HTML. A post that fails is a warning; the exit code still describes the tests.
-- **Test cases:** manual only; no automated spec is drafted. The drafting stage's time is not taken from the wall-clock budget of the test run that follows it. Two runs for one ticket started at the same moment can both draft; only the first one's cases are posted when they share a ledger, or once the other's cases are visible on the tracker; two machines that post at the same moment can still mix them.
+- **Automated tests:** drafts only, as a local proposal; publishing them as a pull request is not built. Playwright only, new files only (a draft cannot extend an existing page object). The checks read text rather than parse it, so they miss a password passed as a plain argument (`login('jo', 'hunter22')`) and a name put together in a variable first, and they also refuse some harmless specs (a title that sets a literal next to the word "password", a literal URL in a comment).
+- **Test cases:** manual. The drafting stage's time is not taken from the wall-clock budget of the test run that follows it. Two runs for one ticket started at the same moment can both draft; only the first one's cases are posted when they share a ledger, or once the other's cases are visible on the tracker; two machines that post at the same moment can still mix them.
 - Only the gate hook protects `scripts/ledger/cli.js create-*` and `comment` and `report.js --slack`: they have no check of their own (`act.js`, `publish-heal.js` and, under `QA_AUTONOMOUS=1`, `post-tests.js` do). The launcher's
   model sessions have no tools and so cannot run them; a person running a Claude Code session with `QA_AUTONOMOUS=1` is covered by the hook.
 - `publish-heal.js` checks the kill switch once, before it pushes: a halt that arrives between the push and the pull request does not stop the pull request.

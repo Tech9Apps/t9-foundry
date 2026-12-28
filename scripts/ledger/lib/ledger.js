@@ -59,6 +59,8 @@ const TYPES = {
   'test.verdict': { spec: 'string', name: 'string', class: 'string' },
   'quarantine.proposed': { change: ['add', 'lift', 'resurface'], spec: 'string', name: 'string', runs: 'number', flips: 'number', rate: 'number', window: 'number' },
   'quarantine.end': { branch: 'string', outcome: ['kept', 'reverted', 'interrupted'], commit: 'string?', root: 'string?' },
+  // Phase 7: a branch of drafted, inert (*.draft) specs was built for a ticket. It is also why that ticket is not drafted again.
+  'draft.end': { branch: 'string', outcome: ['kept', 'reverted', 'interrupted'], ticket: 'string', commit: 'string?', root: 'string?', base: 'string?', baseSha: 'string?' },
   budget: { wallClockMs: 'number?', turns: 'number?', costUsd: 'number?', exceeded: 'string?' },
   warning: { message: 'string' },
   'run.end': { exit: 'number', complete: 'boolean', counts: 'object?' },
@@ -69,7 +71,7 @@ const TYPES = {
   halt: { source: ['env', 'file'], action: 'string?', program: 'string?' },
   // Phase 4, proposals (scripts/autonomy/propose.js and approve.js), in audit.jsonl. approve.js believes these records, not the proposal files: a file with no
   // matching `proposal` record is forged, and the hashes bind the input, the key and the operation to what propose.js wrote. They hold hashes, never the drafted text.
-  proposal: { n: 'number', op: ['create-bug', 'create-test', 'comment', 'quarantine'], key: 'string', planHash: 'string', inputHash: 'string?', expiresAt: 'string' },
+  proposal: { n: 'number', op: ['create-bug', 'create-test', 'comment', 'quarantine', 'draft-specs'], key: 'string', planHash: 'string', inputHash: 'string?', expiresAt: 'string' },
   approval: { n: 'number', decision: ['approved', 'rejected', 'expired'], key: 'string', inputHash: 'string?', by: 'string?' },
 };
 const ENVELOPE = { v: [VERSION], ts: 'string', runId: 'string', type: Object.keys(TYPES), truncated: 'boolean?' };

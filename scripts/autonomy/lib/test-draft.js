@@ -78,14 +78,25 @@ function pickSources({ config, configDir, ticketText }) {
     prefix = git(['rev-parse', '--show-prefix']).trim();
     files = git(['ls-tree', '-r', '-z', '--name-only', '--full-tree', 'HEAD']).split('\0').filter(Boolean);
   } catch { return none('the source folder is not a git repository with a commit, so no source files are sent'); }
-  const candidates = files.filter((f) => f.startsWith(prefix) && !/[\r\n]/.test(f) && !SECRET_NAME.test(f) && S.isSourceFile(f));
-  // --no-index: a committed file that the ignore rules now name counts as ignored, whether or not it has been removed from the index yet
-  const check = spawnSync('git', ['check-ignore', '--no-index', '-z', '--stdin'], { cwd: top, input: candidates.join('\0'), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
-  if (check.status !== 0 && check.status !== 1) return none('git could not say which files it ignores, so no source files are sent');
-  const ignored = new Set(String(check.stdout).split('\0').filter(Boolean));
-  const allowed = candidates.filter((f) => !ignored.has(f));
+  const allowed = allowedFiles(git, top, files.filter((f) => f.startsWith(prefix) && S.isSourceFile(f)));
+  if (!allowed) return none('git could not say which files it ignores, so no source files are sent');
   const set = new Set(allowed);
   const chosen = [...new Set([...namedPaths(ticketText, allowed), ...impactFiles(top, config, configDir).filter((f) => set.has(f))])];
+  return { files: readFiles(git, chosen, notes), notes };
+}
+
+// Of `files` (paths from the repository's top), the ones that may be sent: no secret-like name, no odd character, none git would ignore. null when git cannot say.
+function allowedFiles(git, top, files) {
+  const candidates = files.filter((f) => !/[\r\n]/.test(f) && !SECRET_NAME.test(f));
+  // --no-index: a committed file that the ignore rules now name counts as ignored, whether or not it has been removed from the index yet
+  const check = spawnSync('git', ['check-ignore', '--no-index', '-z', '--stdin'], { cwd: top, input: candidates.join('\0'), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  if (check.status !== 0 && check.status !== 1) return null;
+  const ignored = new Set(String(check.stdout).split('\0').filter(Boolean));
+  return candidates.filter((f) => !ignored.has(f));
+}
+
+// The committed content of `chosen`, size-capped and with secrets masked. A file too big or not text is left out.
+function readFiles(git, chosen, notes) {
   const out = [];
   let left = SOURCE_CAPS.totalChars;
   for (const file of chosen) {
@@ -104,7 +115,7 @@ function pickSources({ config, configDir, ticketText }) {
     left -= cut.length;
     out.push({ path: file, text: cut });
   }
-  return { files: out, notes };
+  return out;
 }
 
 // --- the prompt ----------------------------------------------------------------------------------------------------------------------------------------
@@ -189,4 +200,4 @@ function renderCases(answer, ticket) {
   return { markdown: fileOf(kept, ticket), count: kept.length, dropped: list.length - kept.length };
 }
 
-module.exports = { CASES_SCHEMA, MAX_CASES, SOURCE_CAPS, hasContent, buildPrompt, pickSources, namedPaths, renderCases, checkCase };
+module.exports = { CASES_SCHEMA, MAX_CASES, SOURCE_CAPS, TICKET_CAPS, hasContent, buildPrompt, pickSources, namedPaths, allowedFiles, readFiles, clip, cleanBlock, renderCases, checkCase };
