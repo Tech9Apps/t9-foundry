@@ -9,6 +9,8 @@
 //   1. the kill switch, then the project's config and ledger (an unattended run that cannot remember what it wrote cannot tell a repeat from a new write)
 //   2. scripts/preflight.sh                                                            (a failure is exit 2)
 //   3. ledger budget-check: may a run start, and with what limits                      (a lock or a cooldown is exit 4)
+//   3b. ticket runs only, at draftTests=auto: draft the ticket's manual test cases in one model session with no tools, then post them (postTests=auto) or
+//       propose them (lib/case-stage.js; docs/phase-6-design.md). A failure there is a warning and the tests still run; a halt or the session's cost cap stops the run
 //   4. orchestrate.js: run, re-run, classify, plan; self-heal only at healTests=auto   (CODE: a green run, or one with nothing to say, starts no model)
 //   5. ONE model session, only if a step needs words (a bug's title and body); no tools; its answer is parsed and checked (lib/headless.js)
 //   6. act.js for the steps whose tier is auto, propose.js for the ones at propose     (act before propose)
@@ -16,6 +18,7 @@
 //   6b. the quarantine policy (nightly runs, with a `triage.quarantine` block, tier not off): scripts/quarantine/evaluate.js records what it would change and, at `propose`, writes the one proposal a
 //       person approves; at `auto` apply.js builds the qa/quarantine-<run> branch and publish-heal.js opens the pull request. The list file is hashed before the run and again before this stage and at the end: a run that changed it is a harness error
 //   8. report.js (the summary; Slack only at postResults=auto and only if a webhook is in the environment), then ledger budget-record
+// One cost cap covers every model session of a run: the second is given what the first did not spend.
 // Every child gets QA_AUTONOMOUS=1 and QA_CONTEXT_MODE=config whatever the caller's environment said, QA_RUN_ID, and the tiers this run was asked for (QA_TIERS, QA_DRY_RUN). The kill
 // switch is looked at again before every stage that can write. The launcher never passes a flag that skips hooks or permission checks, or an allow-list, to anything (lib/headless.js refuses them, and a test greps for them).
 // A fourth kind, `explore`, has no test run: it runs the exploratory stage (scripts/explore/run.js: a model with a browser, behind a proxy that lets it reach the test environment only) in place of step 4 and
@@ -36,6 +39,7 @@ const { parseTierFlags } = require('./lib/tiers');
 const { writeGuard, strictest } = require('./lib/may-write');
 const { STEP_OP, STEP_ACTIONS, own, capTier } = require('./lib/proposals');
 const { buildClaudeArgs, assertSafeArgs, draftPrompt, parseSession, parseDrafts, MAX_REQUESTS } = require('./lib/headless');
+const { caseStage } = require('./lib/case-stage');
 const { haltSource } = require('../../hooks/lib/tier-guard');
 const { exploreStage, inspect: inspectExplore } = require('../explore/run');
 const { startProxy: realStartProxy } = require('../explore/proxy');
@@ -54,6 +58,7 @@ const FLAGS = {
 };
 const OWNED_FLAGS = ['--run-kind', '--quarantine-base', '--heal', '--no-heal', '--run-id', '--ticket', '--config', '--ledger-dir', '--no-plan', '--out'];
 const DEFAULT_SESSION_USD = 1;
+const MIN_SESSION_USD = 0.01; // less than this is nothing left to start a session with
 const HEAL_BRANCH = /^qa(\/[A-Za-z0-9._-]+)+$/;
 const TOKEN = /^qafp[0-9a-f]{12}$/;
 // What the model session gets of the environment: where to find itself, how to reach and log in to its API, and the run's own settings. No tracker tokens, no cloud keys
@@ -185,19 +190,53 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
   if (chk.code === 4) return done(EXIT.REFUSED, { error: 'the run was refused', reasons: (parseDoc(chk.stdout) || {}).data ? parseDoc(chk.stdout).data.reasons : undefined });
   if (chk.code !== 0) return done(EXIT.HARNESS, { error: 'the budget check failed' });
   const limits = (((parseDoc(chk.stdout) || {}).data || {}).limits) || {};
-  const sessionCap = Number.isFinite(limits.maxCostUsd) && limits.maxCostUsd > 0 ? limits.maxCostUsd : DEFAULT_SESSION_USD;
+  // (a session takes at most $1000, whatever larger budget the project allows)
+  const sessionCap = Math.min(1000, Number.isFinite(limits.maxCostUsd) && limits.maxCostUsd > 0 ? limits.maxCostUsd : DEFAULT_SESSION_USD);
+
+  const spent = { ran: false, costUsd: null, turns: null };
+  let stop = null; // 'halted' | 'harness' | 'budget'
+  let remaining = sessionCap;
+  const caseNotes = [];
+  // what the stage did goes into the run's record, so the summary says it. Written once the run is in the ledger: the summary reads from its run.start on.
+  const recordNotes = () => { for (const m of caseNotes.splice(0)) { try { led.ledger.record(runId, 'warning', { message: m }); } catch (e) { warn(`ledger: ${e.message}`); } } };
+  // a run that ends here without its own record still spent what the drafting session spent
+  const inLedger = (type, fields) => { try { led.ledger.record(runId, type, fields); } catch (e) { warn(`ledger: ${e.message}`); } };
+  const recordSpend = async () => {
+    if (!spent.ran) return; // a session that timed out has no cost to read, and still ran
+    if (!led.ledger.readRun(runId).events.some((e) => e.type === 'run.start')) { // without the ticket: nothing was tested, so this record must not start its cooldown
+      inLedger('run.start', { framework: 'cases', pid: process.pid, host: os.hostname() }); inLedger('run.end', { exit: EXIT.HARNESS, complete: false }); }
+    recordNotes();
+    await node('budget-record', script('ledger', 'cli.js'), ['budget-record', '--run-id', runId, ...cfg, '--wall-clock-ms', String(Math.max(0, now() - startedAt)), ...(spent.costUsd !== null ? ['--cost-usd', String(spent.costUsd)] : []), ...(spent.turns !== null ? ['--turns', String(spent.turns)] : [])]);
+  };
+  const giveUp = async (exit, extra) => { await recordSpend(); return done(exit, extra); };
+  const wallMs = Number.isFinite(limits.maxWallClockMs) && limits.maxWallClockMs > 0 ? limits.maxWallClockMs : null;
+
+  // 3b. the ticket's test cases, before the project's own tests run
+  if (kind === 'ticket') {
+    const cases = await caseStage({
+      ticket: id, runId, runCwd, cfg, config: guard.file, halted, stage,
+      tiers: { draft: tierOf(['draftTests']), post: tierOf(['postTests']) },
+      node: (name, file, args) => node(name, script(file === 'post-tests.js' ? 'tracker' : 'autonomy', file), args),
+      session: { capUsd: sessionCap, model: chooseModel('cases'), exec: (args, input) => exec(claudeBin, args, { env: modelEnv(childEnv()), cwd: repoRoot, input, timeoutMs: Math.min(600000, wallMs || 600000) }) },
+    });
+    caseNotes.push(...cases.notes);
+    for (const m of cases.notes) warn(m);
+    if (cases.ran) {
+      Object.assign(spent, { ran: true, costUsd: cases.costUsd, turns: cases.turns });
+      remaining = cases.costUsd === null ? 0 : Math.max(0, sessionCap - cases.costUsd); // a session whose cost cannot be read is taken to have spent it all
+    }
+    if (cases.status === 'halted') { await recordSpend(); return done(EXIT.HALTED, { complete: false }); }
+    if (cases.status === 'budget') { await recordSpend(); return done(EXIT.BUDGET, { complete: false }); }
+  }
 
   // 4. the code stages. A green run ends here, with no model. An exploratory run has no test run: its stage is the model with a browser (scripts/explore/run.js).
-  if (halted('before-orchestrate')) return done(EXIT.HALTED);
+  if (halted('before-orchestrate')) return giveUp(EXIT.HALTED);
   const healAuto = tierOf(['healTests']) === 'auto';
-  const spent = { costUsd: null, turns: null };
-  let stop = null; // 'halted' | 'harness' | 'budget'
   let orch; let result; let code;
   let exploreDrafts = {}; // an exploratory finding's draft is written by code (scripts/explore/verdicts.js), so a run of that kind has no draft session
   if (kind === 'explore') {
     // orchestrate.js puts a run in the ledger; an exploratory run has no orchestrate stage, so the launcher does. Without a run.start, budget-record has no run to write the spend to (it refuses) and report.js cannot find the run.
     // Flake history is built from test.result records only, so this adds nothing to it.
-    const inLedger = (type, fields) => { if (!led) return; try { led.ledger.record(runId, type, fields); } catch (e) { warn(`ledger: ${e.message}`); } };
     inLedger('run.start', { framework: 'explore', pid: process.pid, host: os.hostname() }); // report.js reads `framework` to say what kind of run this was
     const ex = await exploreStage({
       runId, runCwd, configFile: guard.file, repoRoot, env: modelEnv(childEnv()), exec, claudeBin, model: chooseModel('explore'), sessionCap,
@@ -219,9 +258,10 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
   } else {
     orch = await node('orchestrate', script('triage', 'orchestrate.js'), [...cfg, '--run-id', runId, ...(ticket ? ['--ticket', ticket] : []), ...(healAuto ? [] : ['--no-heal']), '--run-kind', kind, ...(quarantineBase ? ['--quarantine-base', quarantineBase] : []), ...runFlags]);
     const odoc = parseDoc(orch.stdout);
-    if (orch.code === 4) return done(EXIT.REFUSED, { error: 'the run was refused: a lock or a cooldown' });
-    if (orch.code !== 0 && orch.code !== 5) return done(EXIT.HARNESS, { error: `the run could not be completed (orchestrate.js exit ${orch.code})` });
-    if (!odoc || !odoc.data) return done(EXIT.HARNESS, { error: 'orchestrate.js printed no result' });
+    if (orch.code === 4) return giveUp(EXIT.REFUSED, { error: 'the run was refused: a lock or a cooldown' });
+    if (orch.code !== 0 && orch.code !== 5) return giveUp(EXIT.HARNESS, { error: `the run could not be completed (orchestrate.js exit ${orch.code})` });
+    if (!odoc || !odoc.data) return giveUp(EXIT.HARNESS, { error: 'orchestrate.js printed no result' });
+    recordNotes();
     result = odoc.data;
     code = orch.code === 5 ? EXIT.BUDGET : result.status === 'green' ? EXIT.PASS : EXIT.FAILED;
     if (orch.code === 5) data.complete = false;
@@ -244,17 +284,20 @@ async function launch({ kind, id, runFlags = [], env = process.env, repoRoot, cw
     for (const [token, draft] of Object.entries(exploreDrafts)) if (TOKEN.test(token) && tiered.some((x) => x.action.token === token)) fs.writeFileSync(path.join(draftsDir, `${token}.json`), JSON.stringify(draft), { mode: 0o600 });
 
     // 5. words, if a step needs them
-    if (draftable.length) {
+    if (draftable.length && remaining < MIN_SESSION_USD) warn('the run\'s cost cap is used up, so no bug text was drafted');
+    else if (draftable.length) {
       if (halted('before-draft')) stop = 'halted';
       else {
         const requests = draftable.slice(0, MAX_REQUESTS).map((t) => ({ token: t.action.token, test: t.action.test, class: t.action.class, evidence: t.action.evidence }));
-        const args = buildClaudeArgs({ maxBudgetUsd: sessionCap, model: chooseModel('draft') });
+        const args = buildClaudeArgs({ maxBudgetUsd: remaining, model: chooseModel('draft') });
         assertSafeArgs(args);
         let r;
         try { r = await exec(claudeBin, args, { env: modelEnv(childEnv()), cwd: repoRoot, input: draftPrompt(requests), timeoutMs: 600000 }); } catch (e) { r = { code: 1, stdout: '', stderr: e.message }; }
         stage('draft', r.code);
         const s = parseSession(r.stdout);
-        spent.costUsd = s.costUsd; spent.turns = s.turns;
+        // added to what the test-case session spent
+        const sum = (a, b) => (a === null ? b : b === null ? a : Math.round((a + b) * 1e6) / 1e6);
+        spent.costUsd = sum(spent.costUsd, s.costUsd); spent.turns = sum(spent.turns, s.turns);
         if (s.stop) { stop = 'budget'; data.complete = false; warn(`the model session stopped at its ${s.stop} cap`); }
         else if (!s.ok) warn(`the model session gave no drafts: ${s.error || String(r.stderr).split('\n')[0] || `exit ${r.code}`}`.slice(0, 300));
         else {

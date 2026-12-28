@@ -4,7 +4,7 @@
 // second run adds nothing; with every tier off it can only read, at `propose` it writes proposals and nothing remote, and a kill switch halts a run mid-flight.
 //
 // What is real here: the launcher (launch.js), preflight.sh, the ledger CLI, orchestrate.js (with its plan step searching the tracker), act.js, propose.js,
-// publish-heal.js (real git against a local bare remote) and report.js. What is not: the tracker (the GitHub mock), the test runner (a scripted result), `claude`
+// publish-heal.js (real git against a local bare remote), report.js, and for a ticket's test cases draft-tests.js and post-tests.js. What is not: the tracker (the GitHub mock), the test runner (a scripted result), `claude`
 // (a fake that answers with drafts), `gh` (a fake that records), and Slack (a fake fetch). The heal branch is seeded in the ledger as heal.js's kept result,
 // because heal.js has its own tests against real projects; this scenario is about what the launcher does with it. Nothing here talks to a real service.
 
@@ -74,6 +74,8 @@ function exploreSession(w, args, opts) {
 }
 
 // A project: a git repo with a bare origin, one kept heal branch the ledger says heal.js made, a ledger, the GitHub mock as the tracker.
+const CASE = (title, extra = {}) => ({ title, priority: 'High', type: 'Positive', description: 'checkout with a discount code', testData: 'SAVE10', steps: ['Open the cart', 'Apply the code'], expected: 'The total changes accordingly', criterion: 'AC1', ...extra });
+
 function world({ autonomy, budget, quarantine, explore } = {}) {
   const mock = createGithubMock();
   const dir = tmp();
@@ -113,6 +115,9 @@ function world({ autonomy, budget, quarantine, explore } = {}) {
   w.writes = () => mock.calls.filter((c) => c.method && c.method !== 'GET' && !/\/search\//.test(c.path || ''));
   w.audit = (type) => openLedger({ dir: ledgerDir }).readAudit().events.filter((e) => e.type === type);
   w.beforeAct = null;
+  // the test-case session (docs/phase-6-design.md, Part B): what it answers, what it costs, and a hook run while it "thinks"
+  w.caseCalls = []; w.caseCost = 0.05; w.duringCases = null;
+  w.cases = [CASE('A valid code takes 10% off'), CASE('An expired code is refused', { type: 'Negative' })];
   w.ledgerOf = () => openLedger({ dir: ledgerDir }); // a hook the fake model runs: where a test flips the kill switch between two stages
   w.tests = [BUG, OK];
   // Phase 5 part B: what the fake exploratory session does (see `exploreSession`), and the stand-in for the launcher's origin-lock proxy
@@ -138,6 +143,11 @@ function world({ autonomy, budget, quarantine, explore } = {}) {
       return { code: r.status, stdout: r.stdout, stderr: r.stderr };
     }
     if (name === 'claude' && args.includes('--mcp-config')) return exploreSession(w, args, opts);
+    if (name === 'claude' && String(args[args.indexOf('--json-schema') + 1]).includes('"cases"')) {
+      w.caseCalls.push({ args, env, input: opts.input });
+      if (w.duringCases) w.duringCases();
+      return { code: 0, stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: w.caseCost, num_turns: 1, structured_output: { cases: w.cases } }), stderr: '' };
+    }
     if (name === 'claude') {
       w.claudeCalls.push({ args, env, input: opts.input });
       if (w.beforeAct) w.beforeAct();
@@ -160,6 +170,8 @@ function world({ autonomy, budget, quarantine, explore } = {}) {
       }
       return r;
     }
+    if (name === 'draft-tests.js') return inProcess(require('../../scripts/autonomy/draft-tests').main, argv, { env, cwd, deps: fetchDeps });
+    if (name === 'post-tests.js') return inProcess(require('../../scripts/tracker/post-tests').main, argv, { env, cwd, deps: fetchDeps });
     if (name === 'act.js') return inProcess(require('../../scripts/autonomy/act').main, argv, { env, cwd, deps: fetchDeps });
     if (name === 'propose.js') return inProcess(require('../../scripts/autonomy/propose').main, argv, { env, cwd, deps: { now: () => w.clock } });
     if (name === 'publish-heal.js') return inProcess(require('../../scripts/autonomy/publish-heal').main, argv, { env: { ...env, ...GITENV }, cwd, deps: { gh, now: () => w.clock } });
@@ -168,6 +180,9 @@ function world({ autonomy, budget, quarantine, explore } = {}) {
     if (name === 'report.js') return inProcess(require('../../scripts/report').main, argv, { env, cwd, deps: { fetch: slackFetch, now: () => w.clock } });
     throw new Error(`the scenario has no stand-in for ${name}`);
   };
+
+  w.exec = exec;
+  w.capped = async (file, args, opts) => (base(file) === 'claude' ? { code: 1, stdout: JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 1 }), stderr: '' } : exec(file, args, opts));
 
   w.run = (over = {}) => launch({
     kind: 'nightly', runFlags: ['--framework', 'node'], configPath: config, repoRoot: REPO, cwd: repo, skipNetwork: true, exec, startProxy: w.startProxy, now: () => w.clock, ...over,
@@ -314,10 +329,156 @@ describe('acceptance: the autonomous run, end to end, against mocks', () => {
     assert.equal(again.data.reasons[0].code, 'COOLDOWN', 'refused for the cooldown, not for a lock or anything else that also exits 4');
     assert.equal(w.writes().length, writes, 'a refused run writes nothing');
     assert.equal(w.claudeCalls.length, 1, 'and starts no second model session');
+    assert.equal(w.caseCalls.length, 0, 'DEMO-101 is not a ticket of this tracker, so nothing was drafted');
     w.clock += 30 * 60 * 1000;
     const later = await w.run({ kind: 'ticket', id: 'DEMO-101' });
     assert.equal(later.code, EXIT.FAILED, 'after the cooldown it runs again');
     assert.equal(w.mock.createdItems().length, 1, 'and still files nothing new');
+  });
+});
+
+// Phase 6, part B: an unattended ticket run drafts the ticket's manual test cases and posts them.
+describe('acceptance, Phase 6 part B: test cases for a ticket, end to end, against mocks', () => {
+  const ticketWorld = (autonomy = ALL('auto'), extra = {}) => {
+    const w = world({ autonomy, ...extra });
+    w.ticket = String(w.mock.seedTicket({ title: 'Discount codes', description: 'Checkout applies a code. See spec.js.', acceptance: '- SAVE10 takes 10% off' }));
+    w.go = (over) => w.run({ kind: 'ticket', id: w.ticket, ...over });
+    w.testItems = () => w.mock.createdItems().filter((i) => /^TC-/.test(i.title));
+    w.proposals = (runId) => { const d = path.join(w.ledgerDir, 'proposals', require('../../scripts/ledger/lib/ledger').stemOf(runId)); return fs.existsSync(d) ? fs.readdirSync(d).map((f) => JSON.parse(fs.readFileSync(path.join(d, f), 'utf8'))).filter((p) => p.op === 'create-test') : []; };
+    return w;
+  };
+
+  test('at auto one run creates and links the cases and posts one comment; a second run adds no case and drafts nothing', async () => {
+    const w = ticketWorld();
+    const r = await w.go();
+    assert.equal(r.code, EXIT.FAILED, JSON.stringify(r.data));
+    assert.deepEqual(w.testItems().map((i) => i.title), ['TC-001: A valid code takes 10% off', 'TC-002: An expired code is refused']);
+    assert.match(w.testItems()[0].text, new RegExp(`Tests #${w.ticket}`), 'linked to the ticket');
+    assert.match(w.testItems()[0].text, /qa-harness-key:/);
+    assert.equal(w.mock.commentsOn(w.ticket).length, 1);
+    assert.match(w.mock.commentsOn(w.ticket)[0], /2 test case\(s\) posted/, 'the summary says what the stage did');
+    const prompt = w.caseCalls[0].input;
+    assert.match(prompt, /SAVE10 takes 10% off/);
+    assert.match(prompt, /### file: spec\.js\nclick/, 'the file the ticket names was sent');
+    assert.ok(!Object.keys(w.caseCalls[0].env).some((k) => k === w.mock.tokenEnv || k === 'QA_SLACK_WEBHOOK'), 'the session gets no tracker token and no webhook');
+    const stages = r.data.stages.map((s) => s.stage);
+    assert.ok(stages.indexOf('cases-post') > -1 && stages.indexOf('cases-post') < stages.indexOf('orchestrate'), 'posted before the project\'s tests run');
+    assert.ok(w.audit('gate.allow').filter((e) => e.program === 'post-tests.js').length === 2, 'an allowance per case');
+    const budget = w.ledgerOf().readRun(r.data.runId).events.filter((e) => e.type === 'budget');
+    assert.deepEqual(budget.map((e) => e.costUsd).filter((c) => c !== undefined), [0.09], 'both sessions are counted');
+    assert.equal(w.claudeCalls[0].args[w.claudeCalls[0].args.indexOf('--max-budget-usd') + 1], '0.95', 'the second session is given what the first left');
+
+    w.clock += 24 * 3600 * 1000;
+    const second = await w.go();
+    assert.equal(second.code, EXIT.FAILED, JSON.stringify(second.data));
+    assert.equal(w.testItems().length, 2);
+    assert.equal(w.caseCalls.length, 1, 'no second drafting session');
+    assert.match(second.data.warnings.join('\n'), /posted for this ticket/);
+  });
+
+  test('with the ledger lost, the tracker\'s own marker still stops a second draft', async () => {
+    const w = ticketWorld();
+    await w.go();
+    fs.rmSync(w.ledgerDir, { recursive: true, force: true });
+    w.clock += 24 * 3600 * 1000;
+    await w.go();
+    assert.equal(w.caseCalls.length, 1);
+    assert.equal(w.testItems().length, 2);
+  });
+
+  test('a green run drafts too: the one Phase 4 promise this changes', async () => {
+    const w = ticketWorld();
+    w.tests = [OK];
+    const r = await w.go();
+    assert.equal(r.code, EXIT.PASS, JSON.stringify(r.data));
+    assert.equal(w.caseCalls.length, 1);
+    assert.equal(w.testItems().length, 2);
+  });
+
+  test('draftTests at propose or off, and a dry run, start no drafting session and create no case', async () => {
+    for (const [tier, over] of [['propose', {}], ['off', {}], ['auto', { dryRun: true }]]) {
+      const w = ticketWorld({ actions: { ...ALL('auto').actions, draftTests: tier } });
+      const r = await w.go(over);
+      assert.equal(w.caseCalls.length, 0, `${tier} ${JSON.stringify(over)}`);
+      assert.equal(w.testItems().length, 0);
+      assert.equal(r.data.warnings.some((m) => /draftTests is propose/.test(m)), tier !== 'off');
+    }
+  });
+
+  test('postTests at off keeps the drafted file and posts and proposes nothing', async () => {
+    const w = ticketWorld({ actions: { ...ALL('auto').actions, postTests: 'off' } });
+    const r = await w.go();
+    assert.equal(w.testItems().length, 0);
+    assert.equal(w.proposals(r.data.runId).length, 0);
+    assert.ok(fs.existsSync(path.join(w.repo, 'qa-results', `${r.data.runId}-cases`, `${w.ticket}.md`)));
+  });
+
+  test('at propose nothing remote is written: one proposal per case; approving creates and links it; a second run drafts nothing while they wait', async () => {
+    const w = ticketWorld(ALL('propose'));
+    await w.go();
+    assert.equal(w.caseCalls.length, 0, 'draftTests is propose here');
+    const p = ticketWorld({ actions: { ...ALL('propose').actions, draftTests: 'auto' } });
+    const first = await p.go();
+    assert.equal(p.writes().length, 0, JSON.stringify(first.data));
+    const [one, two] = p.proposals(first.data.runId).sort((a, b) => a.n - b.n);
+    assert.deepEqual([one.n, two.n, one.key, two.key], [900001, 900002, `${p.ticket}-TC-001`, `${p.ticket}-TC-002`]);
+    p.clock += 3600 * 1000;
+    await p.go();
+    assert.equal(p.caseCalls.length, 1, 'no second draft while the first waits for a person');
+
+    const approveMain = require('../../scripts/autonomy/approve').main;
+    const approveIt = (proposal, over = {}) => inProcess(approveMain, [first.data.runId, String(proposal.n), '--confirm', proposal.inputHash.slice(0, 12), '--config', p.config, '--base-url', p.mock.baseUrl], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, [p.mock.tokenEnv]: p.mock.token, ...over }, cwd: p.repo, deps: { fetch: p.mock.fetch, now: () => p.clock, stdin: { isTTY: true } },
+    });
+    const off = JSON.parse(fs.readFileSync(p.config, 'utf8'));
+    fs.writeFileSync(p.config, JSON.stringify({ ...off, autonomy: { actions: { ...off.autonomy.actions, postTests: 'off' } } }));
+    assert.equal((await approveIt(one)).code, 1, 'a yes is not a way past off');
+    assert.equal(p.writes().length, 0);
+    fs.writeFileSync(p.config, JSON.stringify(off));
+    const yes = await approveIt(one);
+    assert.equal(yes.code, 0, yes.stdout + yes.stderr);
+    assert.equal(p.testItems().length, 1);
+    assert.match(p.testItems()[0].text, new RegExp(`Tests #${p.ticket}`));
+  });
+
+  test('a halt between drafting and posting posts nothing', async () => {
+    const w = ticketWorld();
+    w.duringCases = () => fs.writeFileSync(path.join(w.repo, '.qa-halt'), '');
+    const r = await w.go();
+    assert.equal(r.code, EXIT.HALTED, JSON.stringify(r.data));
+    assert.equal(w.writes().length, 0);
+    assert.ok(!r.data.stages.some((s) => s.stage === 'orchestrate'), 'and the run stops');
+  });
+
+  test('a ticket with no description and no criteria is not drafted', async () => {
+    const w = ticketWorld();
+    w.ticket = String(w.mock.seedTicket({ title: 'Just a title' }));
+    const r = await w.go();
+    assert.equal(w.caseCalls.length, 0, JSON.stringify(r.data));
+    assert.equal(w.testItems().length, 0);
+    assert.match(r.data.warnings.join('\n'), /none is invented/);
+  });
+
+  test('a drafting session that times out is on record, though it has no cost, when the run then ends early', async () => {
+    const w = ticketWorld();
+    const exec = async (file, args, opts) => {
+      if (path.basename(file) === 'claude') return { code: 124, stdout: '', stderr: 'timed out' };
+      if (path.basename(args[0] || file) === 'orchestrate.js') return { code: 2, stdout: '', stderr: 'broken' };
+      return w.exec(file, args, opts);
+    };
+    const r = await w.run({ kind: 'ticket', id: w.ticket, exec });
+    assert.equal(r.code, EXIT.HARNESS, JSON.stringify(r.data));
+    const events = w.ledgerOf().readRun(r.data.runId).events;
+    assert.ok(events.some((e) => e.type === 'warning' && /model session/.test(e.message)), JSON.stringify(events));
+  });
+
+  test('a drafting session that stops at its cost cap stops the run, and its spend is recorded', async () => {
+    const w = ticketWorld();
+    const r = await w.run({ kind: 'ticket', id: w.ticket, exec: w.capped });
+    assert.equal(r.code, EXIT.BUDGET, JSON.stringify(r.data));
+    assert.equal(w.testItems().length, 0);
+    assert.ok(!r.data.stages.some((s) => s.stage === 'orchestrate'));
+    assert.equal(w.ledgerOf().readRun(r.data.runId).events.find((e) => e.type === 'budget').costUsd, 1);
   });
 });
 

@@ -32,6 +32,7 @@ cases. Read this before doing anything else.
 - The engineer may add, remove, or change cases. Apply all feedback, then
   re-present if it changed materially, before proceeding.
 - Treat anything sent to an external service as published — confirm first.
+- **Unattended runs** (`docs/autonomy.md`): a project that sets `autonomy.actions.postTests` to `auto` has given this approval in advance for the test cases its own unattended runs draft. Nothing else grants it, and it covers only what that stage posts. Interactive sessions still present the cases and wait.
 
 ## 4. No secrets, no hardcoded environment values
 - Never hardcode URLs, credentials, API keys, tokens, or environment-specific

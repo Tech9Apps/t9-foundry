@@ -30,6 +30,8 @@ const STEP_OP = { 'file-bug': 'create-bug', 'file-regression': 'create-bug', 'co
 const STEP_ACTIONS = { 'file-bug': ['fileBug'], 'file-regression': ['fileBug'], 'comment-existing': ['postResults', 'fileBug'], 'post-report': ['postResults'] };
 // Proposals are numbered by position in a plan. The summary is proposed after the triage plan, from a plan of its own, so it has a number no triage plan reaches.
 const REPORT_N = 999999;
+// A ticket's test cases (docs/phase-6-design.md, Part B) are proposed one each, not from a triage plan: their own range of numbers, which no plan reaches.
+const CASE_BASE = 900000;
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined); // a plan step named "constructor" is not a step
 const usageError = (message) => Object.assign(codedError('USAGE', message), { isUsage: true });
@@ -147,10 +149,38 @@ function propose({ plan, ledger, tiers, drafts = {}, report = false, now = Date.
   return { runId, planHash, written, skipped };
 }
 
+// One proposal per drafted test case. Written by scripts/autonomy/draft-tests.js, never from a plan: a triage plan lies in a folder the tests can write to.
+function proposeCases({ ledger, runId, ticket, keyPrefix, cases, now = Date.now, ttlMs = TTL_MS }) {
+  checkRunId(runId);
+  // read and checked as a whole before anything is written
+  const inputs = cases.map((c) => validate('create-test', { parentId: ticket, tcId: c.tcId, title: c.title, description: c.description, ...(c.priority ? { priority: c.priority } : {}), steps: c.steps, idempotencyKey: `${keyPrefix}${c.tcId}` }));
+  const planHash = planHashOf(inputs);
+  const written = [];
+  inputs.forEach((input, i) => {
+    const number = CASE_BASE + i + 1;
+    const key = input.idempotencyKey;
+    const createdAt = new Date(now()).toISOString();
+    const expiresAt = new Date(now() + ttlMs).toISOString();
+    const inputHash = inputHashOf('create-test', key, input);
+    ledger.audit(runId, 'proposal', { n: number, op: 'create-test', key, planHash, inputHash, expiresAt });
+    writeJson(fileFor(ledger, runId, number), { v: VERSION, runId, n: number, status: 'pending', createdAt, expiresAt, op: 'create-test', step: 'post-test', key, test: input.title, planHash, inputHash, input });
+    written.push({ n: number, op: 'create-test', key, expiresAt, hash: inputHash.slice(0, 12) });
+  });
+  return { runId, planHash, written };
+}
+
+// Is a case of this ticket still waiting for a person? Read from the audit log: a proposal not rejected, not expired and (the caller looks at the ledger) not yet written.
+function pendingCases(ledger, keyPrefix, now = Date.now) {
+  const events = ledger.readAudit().events;
+  const closed = new Set(events.filter((e) => e.type === 'approval' && e.decision !== 'approved').map((e) => `${e.runId}\u0000${e.n}`));
+  return events.some((e) => e.type === 'proposal' && e.op === 'create-test' && String(e.key).startsWith(keyPrefix) && !closed.has(`${e.runId}\u0000${e.n}`) && now() <= Date.parse(e.expiresAt));
+}
+
 // The actions whose tiers govern a stored write: STEP_ACTIONS again, but read from the op and key the audit record holds, never from the proposal file's `step`,
 // which nothing hashes. An op not listed here has no known tier, so it is not written.
 function actionsFor(op, key) {
   if (op === 'create-bug') return ['fileBug'];
+  if (op === 'create-test') return ['postTests'];
   if (op === 'comment') return String(key).startsWith('report-') ? ['postResults'] : ['postResults', 'fileBug'];
   return null;
 }
@@ -159,6 +189,8 @@ function actionsFor(op, key) {
 // now (someone may have filed it since: then the right move is a comment, which is a different proposal).
 async function defaultRecheck(adapter, p) {
   // a run summary has no fingerprint to look for: what must still be true is that the ticket is there (this throws if it is not)
+  // a test case has no fingerprint either: its ticket must still be there
+  if (p.op === 'create-test') { await run(adapter, 'fetch', { id: p.input.parentId }); return { ok: true }; }
   if (p.op === 'comment' && String(p.key).startsWith('report-')) { await run(adapter, 'fetch', { id: p.input.id }); return { ok: true }; }
   const { items } = await run(adapter, 'search', { query: p.token, kind: 'bug', limit: 20 });
   if (p.op === 'comment') {
@@ -233,10 +265,10 @@ async function approve({ ledger, runId, n, adapter, reject = false, confirm, may
     throw codedError('CONFIRM', `approving needs --confirm with the start of the input hash (at least 8 characters) that propose.js printed for this proposal (it is ${String(recorded.inputHash).slice(0, 12)}): what you approve is what you were shown. Nothing was done`);
   }
 
-  const gate = () => {
+  const gate = (stopped = 'Nothing was written') => {
     const actions = actionsFor(recorded.op, recorded.key);
     const may = actions && typeof mayWrite === 'function' ? mayWrite(actions) : { ok: false, code: 'NO_GATE', reason: 'the tiers and the kill switch cannot be checked for this write' };
-    if (!may.ok) throw codedError(may.code, `${may.reason}. Nothing was written`);
+    if (!may.ok) throw codedError(may.code, `${may.reason}. ${stopped}`);
   };
   gate();
   if (!approvedBefore) {
@@ -247,8 +279,13 @@ async function approve({ ledger, runId, n, adapter, reject = false, confirm, may
     decideOnce('approved'); // an approval that cannot be recorded is not given: this throws, and nothing is written
   }
   const result = await runOnce(adapter, p.op, p.input, { ledger, runId, warn });
+  // a test case is linked to its ticket after it exists. A link that fails leaves the proposal pending, so approving again links it (the key stops a second case).
+  if (p.op === 'create-test') {
+    gate(`The test case was created (#${result.id}) and not linked; approving again links it`);
+    await run(adapter, 'link', { childId: result.id, parentId: p.input.parentId });
+  }
   markFile(ledger, runId, n, { status: 'approved', decidedAt: stamp, result: { ...(result.id !== undefined ? { id: String(result.id) } : {}), ...(result.url ? { url: result.url } : {}), ...(result.deduplicated ? { deduplicated: true } : {}) } });
   return { runId, n, status: 'approved', result: readProposal(ledger, runId, n).result };
 }
 
-module.exports = { propose, approve, readProposal, markFile, fileFor, canonical, sha, defaultRecheck, planHashOf, inputHashOf, proposalsDir, inputFor, checkRunId, REPORT_N, own, strictest, capTier, STEP_OP, STEP_ACTIONS, TTL_MS };
+module.exports = { propose, proposeCases, pendingCases, approve, readProposal, markFile, fileFor, canonical, sha, defaultRecheck, planHashOf, inputHashOf, proposalsDir, inputFor, checkRunId, REPORT_N, own, strictest, capTier, STEP_OP, STEP_ACTIONS, TTL_MS };

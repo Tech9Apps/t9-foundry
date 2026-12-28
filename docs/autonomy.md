@@ -41,8 +41,8 @@ Every action that writes somewhere other than your working tree has a tier, set 
 
 | Action | Governs | At `auto` |
 |---|---|---|
-| `draftTests` | starting a model session to draft words | the launcher starts one session, only when a failure needs a bug written (there is no stage that drafts new tests yet) |
-| `postTests` | creating test cases on the ticket | test cases are created, once each (ledger keys) |
+| `draftTests` | starting a model session to draft words | the launcher starts a session when a failure needs a bug written, and for a `ticket` run one that drafts the ticket's manual test cases ([below](#test-cases-for-a-ticket)) |
+| `postTests` | creating test cases on the ticket | the drafted cases are created and linked, once each (ledger keys). **Nobody reviews them first:** setting `auto` is the approval |
 | `postResults` | the run summary: to Slack, and on the ticket for a `ticket` run | both are posted; Slack is failure-only by default, the ticket gets one comment for every run |
 | `fileBug` | filing a bug, or commenting on the one already filed for a failure | bugs are filed once per failure fingerprint |
 | `healTests` | self-healing a stale selector, and publishing the result | the fix is pushed as a `qa/heal-*` branch and opened as a pull request. **A person merges it.** It also needs `triage.selfHeal.enabled` in `qa-config.json`: the launcher never turns healing on, it only turns it off. |
@@ -65,13 +65,32 @@ bash scripts/run-autonomous.sh nightly --tier fileBug=off    # tighten one actio
 bash scripts/run-autonomous.sh nightly -- --framework playwright --spec e2e/checkout.spec.ts   # flags after -- go to the orchestrator
 ```
 
-The stages, in order: the kill switch; preflight; the budget check (a lock or a cooldown refuses the run); the test run, re-runs and triage (plain code, no
-model); **one** model session, only if a failure needs a bug written up; `act.js` for the actions at `auto`, `propose.js` for those at `propose`;
-`publish-heal.js`; the report; the budget record. A green run, or one with nothing to write up, never starts a model.
+The stages, in order: the kill switch; preflight; the budget check (a lock or a cooldown refuses the run); for a `ticket` run, the
+[test cases](#test-cases-for-a-ticket); the test run, re-runs and triage (plain code, no model); one model session, only if a failure needs a bug written up;
+`act.js` for the actions at `auto`, `propose.js` for those at `propose`; `publish-heal.js`; the report; the budget record. A green run, or one with nothing to
+write up, never starts a model, except a `ticket` run at `draftTests` = `auto`.
 
-The model session has **no tools at all**. It is shown the failures (marked untrusted, size-capped) and answers with JSON drafts; code validates each draft
+Every model session has **no tools at all**. The bug-writing one is shown the failures (marked untrusted, size-capped) and answers with JSON drafts; code validates each draft
 (only a failure it was asked about, no other failure's fingerprint token, no harness marker, no image or fetching markup, no `@everyone`) and writes the files.
 Text in a ticket that tells the model to do something has nothing to do it with.
+
+## Test cases for a ticket
+
+A `ticket` run at `draftTests` = `auto` drafts the ticket's **manual** test cases before the tests run. It does not write automated tests.
+
+1. **Not drafted twice.** A ticket with posted cases (the run ledger, then the tracker's own marker), or with proposals still waiting for a person, gets no new draft. A ticket
+   with no description and no acceptance criteria gets none either: criteria are never invented. An edited ticket is not redrafted: delete its cases on the tracker, then
+   `node scripts/ledger/cli.js forget --key <key>` for each.
+2. **What the model is sent:** the ticket's title, description and criteria, and up to 10 committed source files (40,000 characters): the ones the ticket names by path, then
+   the ones the current branch changes against `origin`'s default branch. **Your application source is therefore sent to the model.** Never `.env`, an ignored or untracked file,
+   a file or folder named like a secret, or a test; secrets of a known shape, in a file or in the ticket's own text, are masked, which is not every secret. On a checkout of the default branch, a ticket that names no path sends no source.
+3. **Checked by code:** at most 20 cases; a case that is too long, the wrong shape, or holds a link, markup, a mention, a marker, a leading `/command` or something like a credential is dropped whole.
+4. **Posted** at `postTests` = `auto` with `post-tests.js`. At `propose`, one proposal per case (numbers from `900001`): approving one creates it and links it. At `off`, the
+   file is only kept, in `qa-results/<runId>-cases/`.
+
+A drafting or posting failure is a warning and the tests still run. The kill switch, or the session stopping at its cost cap, stops the run. One cost cap
+(`budget.maxCostUsd`, or $1) covers both model sessions: the bug-writing one is given what the first did not spend. A post that only partly succeeded is **not finished
+by a later run**; the warning names the command that finishes it. A post that put nothing on the ticket names no command: a later run drafts again.
 
 | Exit | Meaning |
 |---|---|
@@ -268,7 +287,7 @@ A halt is written to the audit log. Clearing the switch does not resume a halted
 2. Run one live model session by hand and confirm what this build could not: that `--tools ""` leaves the session with no tools, that `--json-schema` answers in
    `structured_output`, and whether `--max-turns` is enforced (the launcher does not pass it until that is known; the cost cap and wall clock are what hold).
 3. Run the launcher at `propose` for a week and read the proposals. Promote one action at a time, starting with `fileBug`, on the sandbox project.
-4. Decide who may flip `QA_HALT` and test it once.
+4. Decide who may flip `QA_HALT` and test it once. Before `postTests` = `auto`, read a week of proposed cases: at `auto` nobody reads them first.
 5. **Quarantine:** run the policy at `propose` for a few weeks and read what it would list before moving `quarantine` to `auto`. Check that a listed test's failure really leaves the totals in your runner's output.
 6. **Exploration, by hand, against your test environment, before the first scheduled run.** None of these can be shown against a mock, and the proof turns a surprise into a failed run, never a silent pass:
    - `claude -p --output-format stream-json` needs `--verbose`, and the findings arrive as `structured_output` on the result line;
@@ -290,9 +309,9 @@ A halt is written to the audit log. Clearing the switch does not resume a halted
 - `QA_HALT` as a repository variable cannot stop a job already running.
 - Prompt injection through ticket text is **reduced, not eliminated**: the design limits what an injected instruction can do, not whether the model is influenced.
 - The ticket summary is posted only for a `ticket` run (a `pr` run has no tracker ticket) and not on Azure DevOps, whose comments are HTML. A post that fails is a warning; the exit code still describes the tests.
-- `postTests` and `draftTests` are governed by the tiers and the gate, but the launcher does not yet run a test-drafting or test-posting stage of its own.
-- Only the gate hook protects `scripts/ledger/cli.js create-*` and `comment`, `post-tests.js` and `report.js --slack`: they have no check of their own (`act.js`, `propose.js` and `publish-heal.js` do). The launcher's
-  model session has no tools and so cannot run them; a person running a Claude Code session with `QA_AUTONOMOUS=1` is covered by the hook.
+- **Test cases:** manual only; no automated spec is drafted. The drafting stage's time is not taken from the wall-clock budget of the test run that follows it. Two runs for one ticket started at the same moment can both draft; only the first one's cases are posted when they share a ledger, or once the other's cases are visible on the tracker; two machines that post at the same moment can still mix them.
+- Only the gate hook protects `scripts/ledger/cli.js create-*` and `comment` and `report.js --slack`: they have no check of their own (`act.js`, `publish-heal.js` and, under `QA_AUTONOMOUS=1`, `post-tests.js` do). The launcher's
+  model sessions have no tools and so cannot run them; a person running a Claude Code session with `QA_AUTONOMOUS=1` is covered by the hook.
 - `publish-heal.js` checks the kill switch once, before it pushes: a halt that arrives between the push and the pull request does not stop the pull request.
 - **The launcher needs a `ledger` block** in `qa-config.json` and exits 2 without it. `/init` writes one; a project configured before it did needs `ledger: { "dir": ".qa-ledger" }` added by hand. The CI templates keep and upload `.qa-ledger`, so keep `ledger.dir` at `.qa-ledger`.
 - List lag on every tracker (GitHub's measured at about 8 s) is mitigated by the resume guard, not removed.

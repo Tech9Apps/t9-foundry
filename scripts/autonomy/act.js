@@ -16,11 +16,10 @@
 // Output: { ok, data: { runId, done[], skipped[], refused[], failed[], halted } }. Exit 0 = done (nothing failed), 1 = a step failed or a tracker could not be
 // reached, 2 = usage, 3 = halted by the kill switch.
 
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { usage, readJson, jsonPrinter, parseFlags } = require('../lib/cli');
-const { runPart, reportKey } = require('../lib/ids');
+const { runPart, reportKey, commandHash: hashOf } = require('../lib/ids');
 const { connect, CONNECT_FLAGS } = require('../tracker/lib/connect');
 const { runOnce } = require('../tracker/lib/once');
 const { enabledLedger } = require('../ledger/lib/enable');
@@ -63,8 +62,6 @@ function contradiction(action, runId, ticket) {
   if (action.marker !== `qa-harness-fingerprint: ${action.token}`) return 'the bug\'s marker is not for this fingerprint token';
   return null;
 }
-
-const hashOf = (op, key) => crypto.createHash('sha256').update(`${op}\n${key}`).digest('hex').slice(0, 16);
 
 async function act({ plan, ledger, adapter, guard, drafts = {}, report = false, warn = () => {} }) {
   const runId = checkRunId(plan.runId);

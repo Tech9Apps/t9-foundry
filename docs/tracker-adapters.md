@@ -82,7 +82,11 @@ with `--stdin`, so an inherited pipe can never hang an unattended run.
 node scripts/tracker/post-tests.js --parent <ticket-id>          # reads tests/cases/<id>.md
                                    [--only TC-003,TC-007]        # retry just these
                                    [--dry-run]                   # print the plan; no credentials, no requests
+                                   [--only-if-none]              # post nothing if the ledger or the tracker has cases for this ticket, or proposals wait
+                                   [--expect-hash <sha256>]      # post nothing unless the cases file is unchanged
 ```
+
+Under `QA_AUTONOMOUS=1` it checks the kill switch and `postTests` = `auto` before each case, needs the run ledger, and records each write as allowed first.
 
 Parses the harness's test-case markdown, **checks the parent ticket exists and the credentials work before creating
 anything** (so a typo'd id cannot create orphaned test cases), then creates each case (key `<parent>-<TC-id>`), links
@@ -94,7 +98,7 @@ it, and records every outcome in `tests/cases/.ticket-context/<id>-test-keys.jso
 | Re-run | existing cases are found by key, not duplicated; created-but-unlinked cases get linked; half-built ones are completed |
 | One case fails (timeout, 5xx, validation) | recorded as `failed` with the error; the others continue |
 | A failure that would hit every remaining case (credentials revoked, rate limit) | the run stops; the rest are `skipped`; re-run later resumes |
-| Exit code | `0` all created/found **and** linked · `1` anything failed/skipped/unlinked, or it could not start · `2` bad invocation |
+| Exit code | `0` all created/found **and** linked · `1` anything failed/skipped/unlinked, or it could not start · `2` bad invocation · `3` halted by the kill switch (unattended) · `4` another run holds the ticket |
 
 ## Errors
 
