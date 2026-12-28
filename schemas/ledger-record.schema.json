@@ -38,6 +38,9 @@
       "$ref": "#/definitions/quarantine_end"
     },
     {
+      "$ref": "#/definitions/draft_end"
+    },
+    {
       "$ref": "#/definitions/budget"
     },
     {
@@ -813,7 +816,8 @@
           "enum": [
             "create-bug",
             "comment",
-            "quarantine"
+            "quarantine",
+            "draft-specs"
           ]
         },
         "key": {
@@ -1034,6 +1038,65 @@
           "type": "string"
         },
         "root": {
+          "type": "string"
+        }
+      }
+    },
+    "draft_end": {
+      "description": "A branch of drafted, inert (*.draft) specs was built for a ticket (Phase 7).",
+      "type": "object",
+      "required": [
+        "v",
+        "ts",
+        "runId",
+        "type",
+        "branch",
+        "outcome",
+        "ticket"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ts": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "draft.end"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "true when the record was shrunk to fit the 8 KB line limit"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "kept",
+            "reverted",
+            "interrupted"
+          ]
+        },
+        "commit": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "ticket": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string"
+        },
+        "baseSha": {
           "type": "string"
         }
       }

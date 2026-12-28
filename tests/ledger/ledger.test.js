@@ -72,6 +72,7 @@ describe('records', () => {
       'test.verdict': { spec: 's', name: 'n', class: 'environment' },
       'quarantine.proposed': { change: 'add', spec: 's', name: 'n', runs: 20, flips: 7, rate: 0.35, window: 20 },
       'quarantine.end': { branch: 'qa/quarantine-r1', outcome: 'kept', commit: 'abc', root: '/repo' },
+      'draft.end': { branch: 'qa/draft-7', outcome: 'kept', ticket: '7', commit: 'abc', root: '/repo' },
     };
     assert.deepEqual(Object.keys(sample).sort(), Object.keys(TYPES).sort(), 'the sample covers every type');
     for (const [type, fields] of Object.entries(sample)) l.record('r', type, fields);

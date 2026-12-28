@@ -360,6 +360,14 @@ describe('the stage', () => {
     }
   });
 
+  test('the cases file is handed on only when its cases are the ticket\'s', async () => {
+    assert.match((await run({ tiers: { draft: 'auto', post: 'auto' }, answer: ok })).out.casesFile, /12\.md$/);
+    const found = { code: 0, stdout: JSON.stringify({ ok: true, alreadyPosted: true, reason: 'the tracker has test cases' }), stderr: '' };
+    assert.equal((await run({ tiers: { draft: 'auto', post: 'auto' }, answer: ok, replies: { 'cases-post': found } })).out.casesFile, undefined);
+    const skipped = { code: 0, stdout: JSON.stringify({ ok: true, data: { written: [], skipped: 'waiting already' } }), stderr: '' };
+    assert.equal((await run({ tiers: { draft: 'auto', post: 'propose' }, answer: ok, replies: { 'cases-propose': skipped } })).out.casesFile, undefined);
+  });
+
   test('post-tests exit 3 is a halt', async () => {
     assert.equal((await run({ tiers: { draft: 'auto', post: 'auto' }, answer: ok, codes: { 'cases-post': 3 } })).out.status, 'halted');
   });

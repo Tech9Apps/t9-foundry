@@ -17,6 +17,12 @@ teardown() {
   [[ "$output" =~ "# fail 0" ]]
 }
 
+@test "drafting automated tests: the checks on a drafted file, the branch built without a checkout, approving it, and the stage around the session pass their tests" {
+  run node_tests draft-specs.test.js
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "# fail 0" ]]
+}
+
 @test "the autonomy block, its tiers, the tighten-only flags and dry-run pass their tests (and agree with the schema)" {
   run node_tests tiers.test.js
   [ "$status" -eq 0 ]

@@ -1,6 +1,6 @@
 # Phase 7: drafting automated tests unattended
 
-**Status:** Designed; nothing is built. Written and decided 2026-12-28. Follows the "design doc first" rule in [v2-plan.md](./v2-plan.md#delivery): this merges before any code.
+**Status:** The first of the two code pull requests is built ([what the build changed](#what-the-build-changed)); publishing is not. Written and decided 2026-12-28. Follows the "design doc first" rule in [v2-plan.md](./v2-plan.md#delivery): this merges before any code.
 
 ## The gap
 
@@ -96,6 +96,23 @@ ticket. The drafted specs do not run in that scenario, by design. Tagging `v2.0.
 
 One design PR (this), then two code PRs: the stage up to a local branch and proposal (no push), then publishing and the `publishSpecs`
 tier.
+
+## What the build changed
+
+The first code pull request: the stage, the proposal and the local branch. No push, no pull request, no `publishSpecs` tier.
+
+- **No `publishSpecs` tier yet, so drafts are only ever proposed.** This is what the tier's default, `propose`, will do. The stage needs the `specDrafting` block and `draftTests=auto`; `publish-heal.js`, the tier gate and `ACTIONS` are unchanged, and it refuses a `qa/draft-*` branch.
+- **The run itself makes no branch.** `approve.js <run> specs` builds `qa/draft-<ticket>` and writes the `draft.end` record. At `publishSpecs=auto` the stage will call the same builder (`lib/spec-branch.js`).
+- **The base is this clone's `origin`.** The builder ignores replacement objects and checks that the commit adds exactly the approved blobs, and records the base ref and sha. Nothing checks that the base is what the server has: **the publishing pull request must compare `baseSha` with the real remote before it pushes**, or a local commit under `refs/remotes/origin/` goes out with the drafts.
+- **Approval is refused** when a run has two spec proposals with different contents, and the base, branch name and paths are checked before the approval is recorded. An approval whose branch was never built can be rejected.
+- **What authorizes approval for now:** `draftTests` not `off`, the kill switch off, and the `specDrafting` block. The next pull request replaces the first with `publishSpecs`.
+- **`approve.js <run> specs --show`** prints the drafts, so a person can read what the hash stands for.
+- **The block takes no keys** (`{}`); anything else turns the stage off with a warning.
+- **Stricter than step 5:** any literal `http`, `ws` or `ftp` URL is refused, not only a production one; so are escaped and invisible characters, the `request` fixture and `page.request`, `.constructor`, and `process` other than `process.env.NAME`.
+- **"Already drafted"** is a `draft.end` record, a waiting proposal, or the branch existing locally or as `origin`'s remote-tracking ref. The pull request check (`gh`) comes with publishing.
+- **The ticket is fetched again** for this stage, and the session's working files are in a temporary folder outside the project. The proposal, in the run ledger, holds the drafted text.
+- **The result comment** carries the stage's note (how many files wait, and the approval command), not a link; there is no pull request to link.
+- **Not yet enforced:** GitHub-hosted only (nothing here uses `gh`).
 
 ## Decisions
 

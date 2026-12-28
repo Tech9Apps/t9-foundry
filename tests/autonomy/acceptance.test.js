@@ -76,7 +76,7 @@ function exploreSession(w, args, opts) {
 // A project: a git repo with a bare origin, one kept heal branch the ledger says heal.js made, a ledger, the GitHub mock as the tracker.
 const CASE = (title, extra = {}) => ({ title, priority: 'High', type: 'Positive', description: 'checkout with a discount code', testData: 'SAVE10', steps: ['Open the cart', 'Apply the code'], expected: 'The total changes accordingly', criterion: 'AC1', ...extra });
 
-function world({ autonomy, budget, quarantine, explore } = {}) {
+function world({ autonomy, budget, quarantine, explore, extra: more = {} } = {}) {
   const mock = createGithubMock();
   const dir = tmp();
   const remote = path.join(dir, 'remote.git');
@@ -103,7 +103,7 @@ function world({ autonomy, budget, quarantine, explore } = {}) {
     ticketSource: { type: 'github', github: mock.settings },
     ledger: { dir: '.qa-ledger' },
     triage: { selfHeal: { enabled: true }, ...(quarantine ? { quarantine } : {}) }, // a heal happens only when the project allows it AND healTests is auto
-    ...(autonomy ? { autonomy } : {}), ...(budget ? { budget } : {}), ...(explore ? { explore } : {}),
+    ...(autonomy ? { autonomy } : {}), ...(budget ? { budget } : {}), ...(explore ? { explore } : {}), ...more,
   }));
   const ledgerDir = path.join(repo, '.qa-ledger');
   const ledger = openLedger({ dir: ledgerDir });
@@ -118,6 +118,9 @@ function world({ autonomy, budget, quarantine, explore } = {}) {
   // the test-case session (docs/phase-6-design.md, Part B): what it answers, what it costs, and a hook run while it "thinks"
   w.caseCalls = []; w.caseCost = 0.05; w.duringCases = null;
   w.cases = [CASE('A valid code takes 10% off'), CASE('An expired code is refused', { type: 'Negative' })];
+  // the spec session (docs/phase-7-design.md)
+  w.specCalls = []; w.specCost = 0.02; w.duringSpecs = null;
+  w.specs = [{ kind: 'spec', name: 'discount', cases: ['TC-001'], content: "import { test, expect } from '@playwright/test';\ntest('TC-001: a valid code takes 10% off', async ({ page }) => {\n  await page.goto('/checkout');\n  await expect(page.getByTestId('total')).toBeVisible();\n});\n" }];
   w.ledgerOf = () => openLedger({ dir: ledgerDir }); // a hook the fake model runs: where a test flips the kill switch between two stages
   w.tests = [BUG, OK];
   // Phase 5 part B: what the fake exploratory session does (see `exploreSession`), and the stand-in for the launcher's origin-lock proxy
@@ -143,6 +146,11 @@ function world({ autonomy, budget, quarantine, explore } = {}) {
       return { code: r.status, stdout: r.stdout, stderr: r.stderr };
     }
     if (name === 'claude' && args.includes('--mcp-config')) return exploreSession(w, args, opts);
+    if (name === 'claude' && String(args[args.indexOf('--json-schema') + 1]).includes('"files"')) {
+      w.specCalls.push({ args, env, input: opts.input });
+      if (w.duringSpecs) w.duringSpecs();
+      return { code: 0, stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: w.specCost, num_turns: 1, structured_output: { files: w.specs } }), stderr: '' };
+    }
     if (name === 'claude' && String(args[args.indexOf('--json-schema') + 1]).includes('"cases"')) {
       w.caseCalls.push({ args, env, input: opts.input });
       if (w.duringCases) w.duringCases();
@@ -171,6 +179,7 @@ function world({ autonomy, budget, quarantine, explore } = {}) {
       return r;
     }
     if (name === 'draft-tests.js') return inProcess(require('../../scripts/autonomy/draft-tests').main, argv, { env, cwd, deps: fetchDeps });
+    if (name === 'draft-specs.js') return inProcess(require('../../scripts/autonomy/draft-specs').main, argv, { env, cwd, deps: fetchDeps });
     if (name === 'post-tests.js') return inProcess(require('../../scripts/tracker/post-tests').main, argv, { env, cwd, deps: fetchDeps });
     if (name === 'act.js') return inProcess(require('../../scripts/autonomy/act').main, argv, { env, cwd, deps: fetchDeps });
     if (name === 'propose.js') return inProcess(require('../../scripts/autonomy/propose').main, argv, { env, cwd, deps: { now: () => w.clock } });
@@ -479,6 +488,127 @@ describe('acceptance, Phase 6 part B: test cases for a ticket, end to end, again
     assert.equal(w.testItems().length, 0);
     assert.ok(!r.data.stages.some((s) => s.stage === 'orchestrate'));
     assert.equal(w.ledgerOf().readRun(r.data.runId).events.find((e) => e.type === 'budget').costUsd, 1);
+  });
+});
+
+// Phase 7, first half: the same ticket run also drafts automated tests from those cases. Nothing is pushed: they wait as a proposal.
+describe('acceptance, Phase 7: drafted specs for a ticket, end to end, against mocks', () => {
+  const PW = { specDrafting: {}, testFramework: { type: 'playwright', testDir: 'e2e' } };
+  const specWorld = (autonomy = ALL('auto'), more = PW) => {
+    const w = world({ autonomy, extra: more });
+    fs.mkdirSync(path.join(w.repo, 'e2e', 'pages'), { recursive: true });
+    fs.writeFileSync(path.join(w.repo, 'e2e', 'pages', 'login.page.ts'), 'export class LoginPage {}\n');
+    fs.mkdirSync(path.join(w.repo, 'e2e', 'tests'));
+    fs.writeFileSync(path.join(w.repo, 'e2e', 'tests', 'login.spec.ts'), 'old\n');
+    git(w.repo, 'add', 'e2e');
+    git(w.repo, 'commit', '-q', '-m', 'e2e');
+    git(w.repo, 'push', '-q', 'origin', 'main');
+    w.ticket = String(w.mock.seedTicket({ title: 'Discount codes', description: 'Checkout applies a code.', acceptance: '- SAVE10 takes 10% off' }));
+    w.go = (over) => w.run({ kind: 'ticket', id: w.ticket, ...over });
+    // every file of the project but the ledger and the run's own results
+    w.tree = () => { const out = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (['.git', '.qa-ledger', 'qa-results'].includes(e.name)) continue; const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else out.push(path.relative(w.repo, p)); } }; walk(w.repo); return out.sort(); };
+    w.localRefs = () => git(w.repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n').sort();
+    w.proposal = (runId) => { const f = path.join(w.ledgerDir, 'proposals', require('../../scripts/ledger/lib/ledger').stemOf(runId), 'specs.json'); return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null; };
+    return w;
+  };
+  const budgetOf = (w, r) => w.ledgerOf().readRun(r.data.runId).events.filter((e) => e.type === 'budget').map((e) => e.costUsd).filter((c) => c !== undefined);
+
+  test('the drafts wait as a proposal: nothing pushed, no branch, the working tree and the suite as without drafting; a second run adds nothing; approving builds the local branch', async () => {
+    const plain = specWorld(ALL('auto'), { testFramework: PW.testFramework });
+    const without = await plain.go();
+    const w = specWorld();
+    const head = git(w.repo, 'rev-parse', 'HEAD');
+    const tree = w.tree();
+    const r = await w.go();
+    assert.equal(r.code, without.code, JSON.stringify(r.data));
+    assert.equal(w.specCalls.length, 1);
+    assert.equal(git(w.repo, 'rev-parse', 'HEAD'), head);
+    assert.equal(git(w.repo, 'branch', '--show-current'), 'main');
+    assert.deepEqual(w.tree(), tree, 'nothing was written into the working tree');
+    assert.deepEqual(w.remoteRefs(), plain.remoteRefs());
+    assert.deepEqual(w.localRefs(), ['main', 'qa/heal-1']);
+    assert.equal(w.ghCalls.filter((a) => a.some((x) => String(x).includes('draft'))).length, 0);
+    const stages = r.data.stages.map((s) => s.stage);
+    assert.ok(stages.indexOf('cases-post') < stages.indexOf('specs-prepare') && stages.indexOf('specs-propose') < stages.indexOf('orchestrate'), stages.join());
+    assert.deepEqual(stages.filter((s) => !s.startsWith('specs-')), without.data.stages.map((s) => s.stage), 'the rest of the run is unchanged');
+    const sent = w.specCalls[0];
+    assert.match(sent.input, /SAVE10 takes 10% off/);
+    assert.match(sent.input, /TC-001: A valid code takes 10% off/, 'the cases file of this run');
+    assert.match(sent.input, /### file: e2e\/pages\/login\.page\.ts/);
+    assert.ok(!Object.keys(sent.env).some((k) => k === w.mock.tokenEnv || k === 'QA_SLACK_WEBHOOK'));
+    assert.equal(sent.args[sent.args.indexOf('--max-budget-usd') + 1], '0.47', 'half of what the cases session left');
+    assert.equal(w.claudeCalls[0].args[w.claudeCalls[0].args.indexOf('--max-budget-usd') + 1], '0.93', 'the bug text is given what both left');
+    assert.deepEqual(budgetOf(w, r), [0.11], 'all three sessions are counted');
+    const p = w.proposal(r.data.runId);
+    assert.deepEqual(p.input.files.map((f) => f.path), ['e2e/tests/discount.spec.ts.draft']);
+    assert.equal(p.input.casesState, 'approved');
+    assert.match(r.data.warnings.join('\n'), /specs --show/);
+
+    w.clock += 24 * 3600 * 1000;
+    const second = await w.go();
+    assert.equal(w.specCalls.length, 1, JSON.stringify(second.data));
+
+    const yes = await inProcess(require('../../scripts/autonomy/approve').main, [r.data.runId, 'specs', '--confirm', p.inputHash.slice(0, 12), '--config', w.config], { env: { PATH: process.env.PATH, HOME: process.env.HOME }, cwd: w.repo, deps: { now: () => w.clock, stdin: { isTTY: true } } });
+    assert.equal(yes.code, 0, yes.stdout + yes.stderr);
+    const branch = `qa/draft-${w.ticket}`;
+    assert.deepEqual(git(w.repo, 'diff', '--name-only', 'origin/main', branch).split('\n'), ['e2e/tests/discount.spec.ts.draft']);
+    assert.deepEqual(w.remoteRefs(), plain.remoteRefs(), 'nothing is pushed');
+    assert.deepEqual(w.tree(), tree);
+  });
+
+  test('cases waiting for a person are used, and the proposal says they are not approved', async () => {
+    const w = specWorld({ actions: { ...ALL('propose').actions, draftTests: 'auto' } });
+    const r = await w.go();
+    assert.equal(w.proposal(r.data.runId).input.casesState, 'waiting', JSON.stringify(r.data));
+    assert.equal(w.writes().length, 0);
+  });
+
+  test('with postTests off the cases are used, and the proposal says they were not posted', async () => {
+    const w = specWorld({ actions: { ...ALL('auto').actions, postTests: 'off' } });
+    const r = await w.go();
+    assert.equal(w.proposal(r.data.runId).input.casesState, 'not-posted', JSON.stringify(r.data));
+  });
+
+  test('no block, a tier that is not auto, a dry run and an unsupported framework start no spec session', async () => {
+    for (const [autonomy, more, over] of [
+      [ALL('auto'), { testFramework: PW.testFramework }, {}],
+      [{ actions: { ...ALL('auto').actions, draftTests: 'propose' } }, PW, {}],
+      [{ actions: { ...ALL('auto').actions, draftTests: 'off' } }, PW, {}],
+      [ALL('auto'), PW, { dryRun: true }],
+      [ALL('auto'), { ...PW, testFramework: { type: 'cypress', testDir: 'e2e' } }, {}],
+    ]) {
+      const w = specWorld(autonomy, more);
+      const r = await w.go(over);
+      assert.equal(w.specCalls.length, 0, JSON.stringify(r.data));
+      assert.equal(w.proposal(r.data.runId), null);
+    }
+  });
+
+  test('a halt during the session saves nothing and stops the run', async () => {
+    const w = specWorld();
+    w.duringSpecs = () => fs.writeFileSync(path.join(w.repo, '.qa-halt'), '');
+    const r = await w.go();
+    assert.equal(r.code, EXIT.HALTED, JSON.stringify(r.data));
+    assert.equal(w.proposal(r.data.runId), null);
+    assert.ok(!r.data.stages.some((s) => s.stage === 'orchestrate'));
+    assert.equal(r.data.complete, false, 'the stage itself ended the run');
+    assert.deepEqual(budgetOf(w, r), [0.07]);
+  });
+
+  test('a session that stops at its cost cap stops the run; a draft that fails the checks is a warning and the suite still runs', async () => {
+    const capped = specWorld();
+    const exec = async (file, args, opts) => (path.basename(file) === 'claude' && String(args).includes('"files"') ? { code: 1, stdout: JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 0.47 }), stderr: '' } : capped.exec(file, args, opts));
+    const c = await capped.go({ exec });
+    assert.equal(c.code, EXIT.BUDGET, JSON.stringify(c.data));
+    assert.deepEqual(budgetOf(capped, c), [0.52]);
+
+    const bad = specWorld();
+    bad.specs = [{ kind: 'spec', name: 'x', cases: ['TC-001'], content: "import 'evil'; // TC-001\n" }];
+    const r = await bad.go();
+    assert.equal(r.code, EXIT.FAILED);
+    assert.equal(bad.proposal(r.data.runId), null);
+    assert.match(r.data.warnings.join('\n'), /dropped/);
+    assert.ok(r.data.stages.some((s) => s.stage === 'orchestrate'));
   });
 });
 
