@@ -1,0 +1,6 @@
+{
+  "name": "t9-foundry",
+  "description": "Tech9 QA tooling for Claude Code.",
+  "owner": { "name": "Tech9" },
+  "plugins": [{ "name": "qa", "source": "./", "description": "Tech9 QA harness" }]
+}

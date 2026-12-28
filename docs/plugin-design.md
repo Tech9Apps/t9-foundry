@@ -1,14 +1,14 @@
 # The harness as a Claude Code plugin
 
-**Status:** Designed; nothing is built. Written and [decided](#decisions) 2026-12-28.
+**Status:** Built; not yet tried from a marketplace install. Written and [decided](#decisions) 2026-12-28.
 
 ## Why
 
 Today a QA engineer works around this repository: they open it, or keep it beside their app repository, and configure it there. The goal
 is that a few engineers on one team install it once, open **their own** app repository, and call a skill that sets it up for that project.
 
-It also fixes a present defect. The fourteen files in `.claude/skills/` have no frontmatter, so Claude Code does not register them as
-skills. They run only when the model matches a phrase from `CLAUDE.md`, and `/init` shares its name with a built-in command.
+It also fixes a defect: the fourteen skill files had no frontmatter, so Claude Code did not register them as skills. They ran only
+when the model matched a phrase from `CLAUDE.md`, and `/init` shared its name with a built-in command.
 
 ## Who it is for
 
@@ -23,15 +23,15 @@ them.
 
 ```
 .claude-plugin/plugin.json, marketplace.json   new
-skills/<name>/SKILL.md                         from .claude/skills and .claude/commands
-agents/                                        from .claude/agents
-rules/                                         from .claude/memory and .claude/guides
-hooks/hooks.json                               new; the guard scripts stay where they are
+skills/<name>/SKILL.md                         from .claude/skills
+commands/  agents/                             from .claude/commands and .claude/agents
+.claude/memory  .claude/guides                 unchanged; skills read them through the plugin root
+hooks/hooks.json                               new; plugin-gate.sh decides where the guard scripts run
 bin/qa                                         new; one entry point to the scripts
 scripts/  templates/  schemas/                 unchanged
 ```
 
-`.claude/` keeps only what developing this repository needs. Developers run it with `claude --plugin-dir .`.
+Developers run it with `claude --plugin-dir .`.
 
 Install, once per engineer, with git read access to the repository:
 
@@ -47,7 +47,7 @@ Each team commits `qa-config.json` to its app repository. It holds token variabl
 
 | Today | In a plugin | Replacement |
 |---|---|---|
-| `CLAUDE.md` is always loaded | a plugin's `CLAUDE.md` is not loaded | each skill reads `rules/` first; the session-start hook states the production rule |
+| `CLAUDE.md` is always loaded | a plugin's `CLAUDE.md` is not loaded | test-case skills read `.claude/memory` first; the session-start hook states the production rule |
 | `.claude/settings.json` allow and ask rules | shipping them is not documented | setup offers to write them into the project's settings, showing them first |
 | Commands call `node scripts/...` | the working directory is the app repository | `bin/qa`, so a rule such as `Bash(qa tracker fetch *)` survives an update |
 | Hooks apply in this repository | hooks fire wherever the plugin is enabled | see below |
@@ -55,7 +55,8 @@ Each team commits `qa-config.json` to its app repository. It holds token variabl
 
 **Hooks.** `prod-guard.sh` blocks a command that sets `NODE_ENV`, or a similar variable, to production, with or without a
 `qa-config.json`. Installed for all projects, it would block an ordinary production build in unrelated work. So setup asks how the guards
-should behave (see [Guard settings](#guard-settings)). A malformed config still blocks.
+should behave (see [Guard settings](#guard-settings)). A malformed config blocks when the run is unattended or the file asks for `enforce`;
+in `warn` mode it only warns, and its production patterns are not applied.
 
 The plugin's agents use no field that Claude Code ignores for plugin agents (`hooks`, `mcpServers`, `permissionMode`, `initialPrompt`).
 
@@ -82,20 +83,9 @@ project.
 There is no "off". Tests never run against production, so in a configured project the guards always run, and unattended mode stays on
 `enforce`. The third setting is per engineer because a project with no config has nowhere else to keep it.
 
-## First version
+## What ships
 
-| Skill | Does |
-|---|---|
-| `/qa:init` | configure the project |
-| `/qa:test-cases <ticket>` | fetch, analyze the code, write manual cases, post them after approval |
-| `/qa:troubleshoot` | check config, tools, tokens and tracker access |
-
-Plus the guard hooks. All trackers are offered. Framework choice is recorded but no tests are written yet.
-
-Then, in order and each on evidence from use: automated test writing and running; failure triage and bug filing; installing CI.
-
-**Done when** one engineer who did not build it installs it in their own repository and gets reviewed cases onto a real ticket without
-help. That is the evidence more mock tests cannot give.
+All skills, commands and agents, plus the three guard hooks and the tier gate (unattended runs only). There is no pilot gate and no staged rollout.
 
 ## Unattended mode
 
@@ -104,24 +94,18 @@ untagged. The launcher, its hooks and its tests must keep passing through the fi
 
 ## Risks
 
-- Moving files breaks tests that name `.claude/` paths (wording lint, adapter drift, settings lint, demo, triage and both guard suites).
+- A project with no config is unguarded unless the engineer chose every project; deleting `qa-config.json` has the same effect.
+- The guided `/qa:demo` writes next to the demo, so it runs only in a checkout; the installed plugin offers the no-AI tour.
 - A copy of the plugin stays on an engineer's machine after repository access is removed. Nothing secret belongs in it.
 - Installs carry the whole repository, tests and demo included.
 - The other way to distribute, through claude.ai organization settings, needs an admin and is left for later.
 
-## To confirm before building
+## Confirmed, and still to confirm
 
-A one-day trial with an empty plugin settles these, none of which has been tried:
+A throwaway plugin was run on 2026-12-28 with Claude Code 2.1.294 and `--plugin-dir`: commands Claude runs find `bin/` on their path,
+`${CLAUDE_PLUGIN_ROOT}` is substituted in skill content, and plugin hooks get the project, plugin and data folders in their environment.
 
-- commands Claude runs find `bin/` on their path;
-- plugin content substitutes `${CLAUDE_PLUGIN_ROOT}` where a skill needs a file;
-- project-scope install and the guards' no-config behaviour work as described;
-- a private marketplace installs with `gh` credentials.
-
-## Delivery
-
-One design PR (this), a trial of the points above, then one PR for the file moves with no behaviour change, then one for the first
-version.
+Still untried: a marketplace install of the private repository, and a session of the real plugin in another project.
 
 ## Decisions
 
@@ -130,5 +114,5 @@ All decided 2026-12-28.
 1. **Plugin name** `qa`, which gives `/qa:init`.
 2. **Guards are set at `/qa:init`:** strictness, patterns and where they run, with no way to turn them off.
 3. **The files move** into the plugin layout. Keeping `.claude/` and generating the plugin would leave two copies to keep in step.
-4. **Jira:** the first version supports only the Atlassian connector under its usual name.
+4. **Jira:** only the Atlassian connector under its usual name is supported.
 5. **Unattended mode** stays outside the plugin.

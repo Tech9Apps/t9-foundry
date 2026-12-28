@@ -1,0 +1,5 @@
+{
+  "name": "qa",
+  "description": "Tech9 QA harness: configure a project, write test cases from tickets and keep tests off production.",
+  "author": { "name": "Tech9" }
+}

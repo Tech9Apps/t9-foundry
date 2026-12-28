@@ -9,6 +9,9 @@
 
 set -euo pipefail
 
+# The plugin names its skills /qa:…; hooks/plugin-gate.sh and bin/qa set this. Empty in a harness checkout.
+S="${QA_SKILL_PREFIX:-}"
+
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/qa-config-path.sh"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/guard-mode.sh"
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,7 +37,7 @@ echo -e "${CYAN}${BOLD}Tech9 QA Harness${NC}"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 # Resolve qa-config.json independent of cwd (see lib/qa-config-path.sh)
-QA_CONFIG_PATH=$(resolve_qa_config || echo "")
+QA_CONFIG_PATH=$(resolve_guard_config || echo "")
 
 # Guard mode: 'enforce' when QA_AUTONOMOUS=1 or productionProtection.mode=enforce.
 # Unattended runs fail closed — a warning nobody reads is not a guard.
@@ -45,18 +48,18 @@ if [ -z "$QA_CONFIG_PATH" ]; then
   if [ "$GUARD_MODE" = "enforce" ]; then
     unsafe "qa-config.json not found and guard mode is 'enforce'." \
       "Autonomous runs require a configured workspace (project, environments, prodUrlPatterns)." \
-      "Run /init or /switch-project <profile>, then retry."
+      "Run /${S}init or /${S}switch-project <profile>, then retry."
   fi
   echo -e "${YELLOW}⚠  Workspace not configured.${NC}"
   echo ""
-  echo "  Run /init to set up this workspace in one guided step."
+  echo "  Run /${S}init to set up this workspace in one guided step."
   echo ""
-  echo "    /init will:"
+  echo "    /${S}init will:"
   echo "      • Ask about your project, stack, and ticket system"
   echo "      • Configure your ticket source and code repository"
   echo "      • Generate security and performance checklists"
   echo ""
-  echo "  (Or run /connect-tickets then /connect-repo manually.)"
+  echo "  (Or run /${S}connect-tickets then /${S}connect-repo manually.)"
   echo ""
   exit 0
 fi
@@ -115,7 +118,7 @@ fi
 # Warn if no production URL patterns are configured (blocking is disabled)
 if [ "${#PROD_PATTERNS[@]}" -eq 0 ]; then
   echo -e "${YELLOW}⚠  productionProtection.prodUrlPatterns is empty — production URL blocking is disabled.${NC}"
-  echo "  Add patterns with /reconfigure to enable strict URL blocking."
+  echo "  Add patterns with /${S}reconfigure to enable strict URL blocking."
   echo ""
 fi
 
@@ -161,12 +164,12 @@ echo -e "  ${GREEN}✓${NC} Code repository:  $REPO_TYPE"
 if [ -n "$TEST_ENV_URL" ]; then
   echo -e "  ${GREEN}✓${NC} Test environment: $TEST_ENV_URL"
 else
-  echo -e "  ${YELLOW}⚠${NC} Test environment: not configured — run /connect-repo"
+  echo -e "  ${YELLOW}⚠${NC} Test environment: not configured — run /${S}connect-repo"
 fi
 echo -e "  ${GREEN}✓${NC} E2e framework:    $TEST_FRAMEWORK"
 echo -e "  ${GREEN}✓${NC} Guard mode:       $GUARD_MODE"
 echo ""
-echo -e "  Skills: /create-test-plan  /write-test-cases  /upload-tests  /write-e2e-tests"
+echo -e "  Skills: /${S}create-test-plan  /${S}write-test-cases  /${S}upload-tests  /${S}write-e2e-tests"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 

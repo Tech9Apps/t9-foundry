@@ -1,8 +1,29 @@
 # Tech9 QA Harness
 
-An AI-powered QA workspace for Claude Code. You open this repo in Claude Code, point it at your ticket tracker and your app repo, and it handles the full testing lifecycle: fetching tickets, analyzing code, writing test plans and test cases, uploading them to your tracker, and generating runnable e2e tests — with hard guardrails that prevent tests from ever running against production.
+A Claude Code plugin, `qa`, for the testing lifecycle: fetching tickets, analyzing code, writing test plans and test cases, uploading them to your tracker, and generating runnable e2e tests — with hard guardrails that keep tests away from production.
 
-> **Two repos, not one.** This repo is the QA workspace. Your application lives in a separate repo. You run Claude Code *here*, and the harness reads and writes *there*.
+> **You work in your own project.** Install the plugin once, open your app repository, and run `/qa:init`.
+
+## Install and use
+
+Once per engineer, with git read access to this repository:
+
+```
+/plugin marketplace add Tech9Apps/t9-foundry
+/plugin install qa@t9-foundry
+```
+
+Then, in your own project:
+
+```
+/qa:init                      # writes qa-config.json, sets the production guards, offers permission rules
+/qa:generate-tests TICKET-ID  # or step by step: /qa:create-test-plan, /qa:write-test-cases, /qa:upload-tests
+/qa:troubleshoot              # if something does not work
+```
+
+The guards run in projects that have a `qa-config.json` (or in every project, if you choose that at `/qa:init`). There is no "off" setting.
+
+Developing the harness itself: run `claude --plugin-dir .` in a checkout.
 
 > **Want to see it in action first?** There's a demo project built in — a tiny coffee-shop app with two planted bugs. No Jira, no accounts, no install:
 >
@@ -10,7 +31,7 @@ An AI-powered QA workspace for Claude Code. You open this repo in Claude Code, p
 > bash demo/run-demo.sh      # 2-minute tour: ticket → test cases → run → bugs found → production guards → fix
 > ```
 >
-> Then open this repo in Claude Code and run `/demo` to drive the real commands against it yourself. Details: [`demo/README.md`](demo/README.md).
+> Then, in a checkout of this repository, run `claude --plugin-dir .` and `/qa:demo` to drive the real commands against it yourself. Details: [`demo/README.md`](demo/README.md).
 
 ---
 
@@ -38,7 +59,7 @@ sudo apt install jq      # Ubuntu / Debian
 
 ### 3. Set up your ticket source
 
-Depending on what ticket tracker your team uses, you'll need one of these before running `/init`:
+Depending on what ticket tracker your team uses, you'll need one of these before running `/qa:init`:
 
 | Ticket source | What you need | How to get it |
 |--------------|---------------|---------------|
@@ -48,7 +69,7 @@ Depending on what ticket tracker your team uses, you'll need one of these before
 | **GitHub Issues** | `gh` CLI authenticated | `brew install gh && gh auth login` |
 | **GitLab Issues** | `GITLAB_TOKEN` in your shell | GitLab → Preferences → Access Tokens (scope: `api`) |
 | **Bitbucket** | `BITBUCKET_TOKEN` in your shell | Bitbucket → Personal Settings → App passwords |
-| **None** | Nothing | `/init` will collect requirements directly |
+| **None** | Nothing | `/qa:init` will collect requirements directly |
 
 **To add a token to your shell profile** (so it persists across terminal sessions):
 ```bash
@@ -62,32 +83,21 @@ Replace `CLICKUP_TOKEN` with the relevant variable name and `~/.zshrc` with `~/.
 
 ## Setup (Step by Step)
 
-### Step 1 — Clone this repo
+### Step 1 — Install the plugin
+
+See [Install and use](#install-and-use).
+
+### Step 2 — Open your app repository in Claude Code
 
 ```bash
-git clone https://github.com/jgifford78/tech9foundry.git
-cd tech9foundry
-```
-
-Keep this in its own directory, separate from your application repo. For example:
-```
-~/projects/
-  tech9foundry/    ← this repo (the QA workspace)
-  my-app/          ← your application repo
-```
-
-### Step 2 — Open the workspace in Claude Code
-
-```bash
+cd my-app
 claude
 ```
 
-This opens an AI session with all the QA skills pre-loaded. You'll see a welcome prompt — the harness is ready.
-
-### Step 3 — Run `/init`
+### Step 3 — Run `/qa:init`
 
 ```
-/init
+/qa:init
 ```
 
 The setup wizard asks **7 questions, one at a time**:
@@ -100,21 +110,21 @@ The setup wizard asks **7 questions, one at a time**:
 6. **Sensitive data** — PII, financial, healthcare, auth secrets, or none
 7. **Team size** — solo through large team
 
-After the 7 questions, `/init`:
+After the 7 questions, `/qa:init`:
 - Displays a **security testing checklist** tailored to your stack and data sensitivity
 - Displays a **performance testing checklist** based on your app type
 - Runs a **connectivity check** for your ticket source
 - Creates `qa-config.json` with all your project settings
 - Validates the config and confirms the setup is complete
 
-`qa-config.json` is gitignored — it stays on your machine only.
+`qa-config.json` is written into your project. It holds token variable names, never tokens, so your team can commit it.
 
-**Already have a teammate's config?** Skip the wizard — run `/switch-project <name>` to load a saved profile from `projects/` instead (validated against the schema and the prod-URL guard before it becomes active). Use `/save-project <name>` to share your own setup with the team once it's dialed in.
+**Already have a teammate's config?** Skip the wizard — run `/qa:switch-project <name>` to load a saved profile from `projects/` instead (validated against the schema and the prod-URL guard before it becomes active). Use `/qa:save-project <name>` to share your own setup with the team once it's dialed in.
 
 ### Step 4 — (Optional) Scaffold your e2e framework
 
 ```
-/setup-e2e-framework
+/qa:setup-e2e-framework
 ```
 
 Run this if you want generated tests that actually execute against your staging environment. It copies framework templates (Playwright, Cypress, pytest, or RSpec) into your app repo with production guards and a data factory pre-wired.
@@ -128,33 +138,33 @@ Skip this step if you only need test plans and test cases.
 Once the workspace is set up, the typical workflow for a ticket is:
 
 ```
-/create-test-plan JIRA-123
+/qa:create-test-plan JIRA-123
 ```
-Fetches the ticket from your tracker, analyzes the relevant code in your app repo, and produces a structured test plan. *(Auto-runs `/analyze-codebase` if needed.)*
+Fetches the ticket from your tracker, analyzes the relevant code in your app repo, and produces a structured test plan. *(Auto-runs `/qa:analyze-codebase` if needed.)*
 
 ```
-/write-test-cases JIRA-123
+/qa:write-test-cases JIRA-123
 ```
 Expands the test plan into individual, formatted test cases (happy path, negative, boundary, regression). Saves markdown and JSON files to `./test-cases/`.
 
 ```
-/upload-tests JIRA-123
+/qa:upload-tests JIRA-123
 ```
 Pushes the test cases to your ticket tracker — creates linked sub-issues in Jira, tasks in ClickUp, or labeled issues in GitHub.
 
 ```
-/write-e2e-tests JIRA-123
+/qa:write-e2e-tests JIRA-123
 ```
 Generates runnable e2e test files in your app repo, using the test cases as the source of truth.
 
 ```
-/run-tests
+/qa:run-tests
 ```
 Executes the test suite against your staging environment and reports a pass/fail summary.
 
 **Faster path for Jira, Azure DevOps, ClickUp, or GitHub Issues tickets:**
 ```
-/generate-tests JIRA-123
+/qa:generate-tests JIRA-123
 ```
 Runs fetch → analyze → generate manual + automated test cases → review gate → upload → execute → report results as one pipeline, with the ticket fetch and code analysis running in parallel. Same production guards and human-review-before-upload gate as the step-by-step flow above — just fewer commands to type. Falls back to the step-by-step commands above when you want manual review between each stage.
 
@@ -162,38 +172,38 @@ Runs fetch → analyze → generate manual + automated test cases → review gat
 
 ## Skills Reference
 
-Most of these are `.claude/skills/`. Two (`/file-bug`, `/generate-regression-pack`) are actually implemented as `.claude/commands/` + `.claude/agents/` pairs — same slash-command interface, different underlying mechanism; see [Directory Structure](#directory-structure) for why the project has both.
+Most of these are `skills/`. Two (`/qa:file-bug`, `/qa:generate-regression-pack`) are actually implemented as `commands/` + `agents/` pairs — same slash-command interface, different underlying mechanism; see [Directory Structure](#directory-structure) for why the project has both.
 
 | Skill | What it does |
 |-------|-------------|
-| `/init` | Guided workspace setup — configures everything in one session |
-| `/analyze-codebase [TICKET-ID]` | QA-focused code analysis: routes, models, coverage gaps |
-| `/create-test-plan TICKET-ID` | Generate structured test plan from ticket + code |
-| `/write-test-cases TICKET-ID` | Expand test plan into detailed, formatted test cases |
-| `/upload-tests TICKET-ID` | Push test cases to your ticket tracker |
-| `/setup-e2e-framework` | Scaffold Playwright / Cypress / pytest / RSpec in your app repo |
-| `/write-e2e-tests TICKET-ID` | Generate runnable e2e tests from test cases |
-| `/run-tests` | Execute the test suite against staging and report results |
-| `/setup-ci` | Generate or extend a CI workflow (GitHub Actions, GitLab CI, Bitbucket) |
-| `/catchup-e2e` | Audit existing e2e coverage, find gaps, and generate tests — no ticket required |
-| `/reconfigure` | Update a single config value (staging URL, ticket source, framework, etc.) |
-| `/connect-tickets` | Reconfigure ticket source only |
-| `/connect-repo` | Reconfigure code repository only |
-| `/troubleshoot` | Diagnose harness issues — config, connectivity, prod guard conflicts |
-| `/switch-project NAME` | Switch the active project to a saved profile under `projects/` |
-| `/save-project NAME` | Snapshot the current config as a shared team profile |
-| `/generate-regression-pack MODULE` | Build/update a full regression suite for a module — no ticket required |
-| `/file-bug FAILURE` | Reproduce a failure on staging and file a bug in the configured tracker |
-| `/run-and-triage [SPEC…]` | Run the suite, re-run failures, classify each (product bug / test bug / flaky / environment) with evidence, and file or comment on bugs for real product defects only. See [docs/phase-2-design.md](docs/phase-2-design.md) |
+| `/qa:init` | Guided workspace setup — configures everything in one session |
+| `/qa:analyze-codebase [TICKET-ID]` | QA-focused code analysis: routes, models, coverage gaps |
+| `/qa:create-test-plan TICKET-ID` | Generate structured test plan from ticket + code |
+| `/qa:write-test-cases TICKET-ID` | Expand test plan into detailed, formatted test cases |
+| `/qa:upload-tests TICKET-ID` | Push test cases to your ticket tracker |
+| `/qa:setup-e2e-framework` | Scaffold Playwright / Cypress / pytest / RSpec in your app repo |
+| `/qa:write-e2e-tests TICKET-ID` | Generate runnable e2e tests from test cases |
+| `/qa:run-tests` | Execute the test suite against staging and report results |
+| `/qa:setup-ci` | Generate or extend a CI workflow (GitHub Actions, GitLab CI, Bitbucket) |
+| `/qa:catchup-e2e` | Audit existing e2e coverage, find gaps, and generate tests — no ticket required |
+| `/qa:reconfigure` | Update a single config value (staging URL, ticket source, framework, etc.) |
+| `/qa:connect-tickets` | Reconfigure ticket source only |
+| `/qa:connect-repo` | Reconfigure code repository only |
+| `/qa:troubleshoot` | Diagnose harness issues — config, connectivity, prod guard conflicts |
+| `/qa:switch-project NAME` | Switch the active project to a saved profile under `projects/` |
+| `/qa:save-project NAME` | Snapshot the current config as a shared team profile |
+| `/qa:generate-regression-pack MODULE` | Build/update a full regression suite for a module — no ticket required |
+| `/qa:file-bug FAILURE` | Reproduce a failure on staging and file a bug in the configured tracker |
+| `/qa:run-and-triage [SPEC…]` | Run the suite, re-run failures, classify each (product bug / test bug / flaky / environment) with evidence, and file or comment on bugs for real product defects only. See [docs/phase-2-design.md](docs/phase-2-design.md) |
 
 **Canonical workflow:**
 ```
-/init → /analyze-codebase → /create-test-plan → /write-test-cases → /upload-tests
-/init → /analyze-codebase → /setup-e2e-framework → /write-e2e-tests → /setup-ci → /run-tests
-/init → /catchup-e2e → /setup-ci → /run-tests   ← for existing projects without tickets
+/qa:init → /qa:analyze-codebase → /qa:create-test-plan → /qa:write-test-cases → /qa:upload-tests
+/qa:init → /qa:analyze-codebase → /qa:setup-e2e-framework → /qa:write-e2e-tests → /qa:setup-ci → /qa:run-tests
+/qa:init → /qa:catchup-e2e → /qa:setup-ci → /qa:run-tests   ← for existing projects without tickets
 ```
 
-**Fast path (Jira / Azure DevOps / ClickUp / GitHub Issues / GitLab / Bitbucket, ticket-driven):** `/generate-tests TICKET-ID` runs the same fetch → analyze → generate → upload → execute pipeline as one command, via subagents that fetch the ticket and analyze code in parallel. Built from smaller pieces in `.claude/commands/` (`fetch-ticket`, `analyze-code`, `create-manual-test-cases`, `create-automated-test-cases`, `post-tests`, `run-spec-tests`) composed by agents in `.claude/agents/`. Use this when you want speed on a supported source; use the step-by-step skills above for other e2e frameworks, or when you want to review between stages.
+**Fast path (Jira / Azure DevOps / ClickUp / GitHub Issues / GitLab / Bitbucket, ticket-driven):** `/qa:generate-tests TICKET-ID` runs the same fetch → analyze → generate → upload → execute pipeline as one command, via subagents that fetch the ticket and analyze code in parallel. Built from smaller pieces in `commands/` (`fetch-ticket`, `analyze-code`, `create-manual-test-cases`, `create-automated-test-cases`, `post-tests`, `run-spec-tests`) composed by agents in `agents/`. Use this when you want speed on a supported source; use the step-by-step skills above for other e2e frameworks, or when you want to review between stages.
 
 ---
 
@@ -221,10 +231,10 @@ and then does only what you have allowed it to write, per action, in the `autono
 - `auto` — it does it, then records it in the audit log.
 
 ```bash
-bash scripts/run-autonomous.sh nightly --dry-run     # try it: every auto behaves as propose
+bash scripts/run-autonomous.sh nightly --dry-run     # from a checkout of this repository, not through the plugin.  try it: every auto behaves as propose
 ```
 
-`/setup-ci` installs the workflows (`templates/ci/`). `.qa-halt`, `QA_KILL=1` or the `QA_HALT` repository variable stop everything, including a run in flight.
+`/qa:setup-ci` installs the workflows (`templates/ci/`). `.qa-halt`, `QA_KILL=1` or the `QA_HALT` repository variable stop everything, including a run in flight.
 It is verified against mocks, except the exploratory workflow (`qa-explore.yml`), which has run on GitHub Actions on a self-hosted runner (the status at the top of `docs/autonomy.md` says what has and has not been shown): read [`docs/autonomy.md`](docs/autonomy.md), including "Before you turn anything to `auto`", first.
 
 Three more parts build on it, each off until the project turns it on:
@@ -239,26 +249,26 @@ Three more parts build on it, each off until the project turns it on:
 
 | Symptom | Likely cause | Fix |
 |---------|-------------|-----|
-| "Your workspace is not configured" | `qa-config.json` is missing | Run `/init` |
-| Hook blocks your staging URL | Staging URL accidentally matches a prod pattern | Run `/troubleshoot` to identify the conflicting pattern; use `/reconfigure` to fix it |
+| "Your workspace is not configured" | `qa-config.json` is missing | Run `/qa:init` |
+| Hook blocks your staging URL | Staging URL accidentally matches a prod pattern | Run `/qa:troubleshoot` to identify the conflicting pattern; use `/qa:reconfigure` to fix it |
 | Jira fetch fails with an MCP error | Atlassian MCP not connected | claude.ai → Integrations → Atlassian → reconnect |
 | Azure DevOps returns 401/403 | `AZURE_DEVOPS_PAT` not set, expired, or missing Work Items scope | Regenerate the PAT with Work Items Read & write, `export AZURE_DEVOPS_PAT=...`, restart your terminal |
 | ClickUp returns 401 | `CLICKUP_TOKEN` not set or expired | `export CLICKUP_TOKEN=...` then restart your terminal |
 | GitLab / Bitbucket returns 403 | Token missing or lacks required scope | Check the token permissions — GitLab needs `api` scope, Bitbucket needs `issues:read` + `issues:write` |
 | e2e tests abort with "PRODUCTION ENVIRONMENT DETECTED" | `BASE_URL` or `testEnvironmentBaseUrl` points to production | Check `qa-config.json > environments.testEnvironmentBaseUrl` |
-| `/init` stops after one question | Normal behavior — it asks one question at a time | Answer and press Enter to continue |
-| Test cases saved but not uploaded | `/upload-tests` was not run | Run `/upload-tests TICKET-ID` |
+| `/qa:init` stops after one question | Normal behavior — it asks one question at a time | Answer and press Enter to continue |
+| Test cases saved but not uploaded | `/qa:upload-tests` was not run | Run `/qa:upload-tests TICKET-ID` |
 
-Run `/troubleshoot` for a guided diagnostic that checks config validity, ticket source connectivity, and framework setup in one pass.
+Run `/qa:troubleshoot` for a guided diagnostic that checks config validity, ticket source connectivity, and framework setup in one pass.
 
 ---
 
 ## Configuration
 
-`/init` creates `qa-config.json` automatically. To inspect the full schema or configure manually:
+`/qa:init` creates `qa-config.json` automatically. To inspect the full schema or configure manually:
 
 ```bash
-cp qa-config.example.json qa-config.json
+cp qa-config.example.json /path/to/your-project/qa-config.json
 ```
 
 Key fields:
@@ -272,7 +282,7 @@ Key fields:
 | `productionProtection.prodUrlPatterns` | Regex patterns matching your production URLs |
 | `testFramework.type` | `playwright`, `cypress`, `selenium`, `webdriverio`, `jest`, `vitest`, `pytest`, `rspec`, or `other` |
 
-Use `/reconfigure` to update any single value after initial setup.
+Use `/qa:reconfigure` to update any single value after initial setup.
 
 See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setup instructions.
 
@@ -282,18 +292,21 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
 
 ```
 .
-├── CLAUDE.md                   # AI behavioral instructions (read by Claude on every session)
-├── qa-config.json              # Your project config (gitignored — created by /init)
+├── CLAUDE.md                   # Instructions for developing this repository (not loaded by the plugin)
+├── .claude-plugin/             # Plugin and marketplace manifests
+├── skills/                     # One folder per skill (/qa:<name>)
+├── commands/                   # Ticket-driven pipeline steps (/qa:<name>)
+├── agents/                     # Subagents that compose commands/ into pipelines
+├── bin/qa                      # One entry point to the scripts
 ├── qa-config.example.json      # Template to copy from
 ├── qa-config.schema.json       # Config validation schema
 ├── .claude/
-│   ├── settings.json           # Hook wiring and permissions
-│   ├── skills/                 # Step-by-step slash command definitions
-│   ├── commands/                # Ticket-driven fast-path pipeline steps (ticket-source-agnostic)
-│   ├── agents/                  # Subagents that compose commands/ into pipelines
-│   ├── guides/                  # Reference docs imported into CLAUDE.md
+│   ├── settings.json           # Hook wiring and permissions for this repository
+│   ├── guides/                  # Reference docs the skills read
 │   └── memory/                  # Binding AI-usage rules for test-case work
 ├── hooks/                      # Production safety shell scripts
+│   ├── hooks.json              # The plugin's hook wiring
+│   ├── plugin-gate.sh          # Decides whether the guards apply in the open project
 │   ├── session-init.sh         # Runs on session start
 │   ├── prod-guard.sh           # Runs before every shell command
 │   └── env-detector.sh         # Runs before every file write
@@ -312,7 +325,7 @@ See [`docs/integration-guide.md`](docs/integration-guide.md) for per-source setu
 │   ├── explore/                # Exploratory testing: origin-lock proxy, generated configs, session, findings (docs/autonomy.md)
 │   ├── run-autonomous.sh       # Start an unattended run (docs/autonomy.md)
 │   └── lib/                    # Helpers shared by the scripts
-├── projects/                    # Saved team config profiles (/switch-project, /save-project)
+├── projects/                    # Saved team config profiles (/qa:switch-project, /qa:save-project)
 └── docs/
     ├── integration-guide.md    # Per-source setup instructions
     ├── prod-safety.md          # Production safety layer details

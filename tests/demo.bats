@@ -301,6 +301,6 @@ failing_ids() { grep '^not ok|' | cut -d'|' -f2 | tr '\n' ' ' | sed 's/ $//'; }
            demo/fixes.patch demo/qa-config.demo.json demo/expected/run-report.md; do
     [ -f "$REPO_ROOT/$f" ]
   done
-  [ -f "$REPO_ROOT/.claude/commands/demo.md" ]
+  [ -f "$REPO_ROOT/commands/demo.md" ]
   for t in DEMO-101 DEMO-102 DEMO-103; do [ -f "$DEMO/tickets/$t.md" ]; done
 }

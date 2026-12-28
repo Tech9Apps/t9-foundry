@@ -25,11 +25,22 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 const problems = [];
 const bad = (msg) => problems.push(msg);
 
+// The plugin's prose calls the scripts through bin/qa; read `qa <command>` as the script it runs.
+const asScripts = (md) => md
+  .replace(/\$\{CLAUDE_PLUGIN_ROOT\}\//g, '')
+  .replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, 'plugin')
+  .replace(/\bqa tracker\b(?![`,])/g, 'node scripts/tracker/cli.js')
+  .replace(/\bqa post-tests\b(?![`,])/g, 'node scripts/tracker/post-tests.js')
+  .replace(/\bqa run\b(?![`,])/g, 'node scripts/results/run.js')
+  .replace(/\bqa report\b(?![`,])/g, 'node scripts/report.js')
+  .replace(/\bqa triage (orchestrate|classify|plan|locators)\b/g, 'node scripts/triage/$1.js')
+  .replace(/\bqa preflight\b(?![`,])/g, 'bash scripts/preflight.sh');
+
 const FILES = {
-  fetch: '.claude/commands/fetch-ticket.md',
-  post: '.claude/commands/post-tests.md',
-  bug: '.claude/commands/file-bug.md',
-  agent: '.claude/agents/Manual-Automation-test-generator.md',
+  fetch: 'commands/fetch-ticket.md',
+  post: 'commands/post-tests.md',
+  bug: 'commands/file-bug.md',
+  agent: 'agents/Manual-Automation-test-generator.md',
 };
 
 // ── what the code really supports ─────────────────────────────────────────────
@@ -72,7 +83,7 @@ const logicalLines = (md) => {
 };
 
 for (const [name, file] of Object.entries(FILES)) {
-  const md = read(file);
+  const md = asScripts(read(file));
 
   // 1+2. operations and flags
   logicalLines(md).forEach(({ text: line, n }) => {
@@ -132,8 +143,8 @@ for (const [name, file] of Object.entries(FILES)) {
 
 // ── run-spec-tests.md: the structured-results runner ──────────────────────────────
 {
-  const file = '.claude/commands/run-spec-tests.md';
-  const md = read(file);
+  const file = 'commands/run-spec-tests.md';
+  const md = asScripts(read(file));
   const runFlags = scriptFlags(ROOT, 'scripts/results/run.js');
   const { SUPPORTED: FRAMEWORKS } = require(path.join(ROOT, 'scripts/results/frameworks.js'));
   logicalLines(md).forEach(({ text: line, n }) => {
@@ -160,8 +171,8 @@ for (const [name, file] of Object.entries(FILES)) {
 }
 
 // ── $ARGUMENTS on a shell line needs a stated allow-list ────────────────────────────────────
-for (const f of fs.readdirSync(path.join(ROOT, '.claude/commands')).filter((x) => x.endsWith('.md'))) {
-  const file = '.claude/commands/' + f; const md = read(file);
+for (const f of fs.readdirSync(path.join(ROOT, 'commands')).filter((x) => x.endsWith('.md'))) {
+  const file = 'commands/' + f; const md = asScripts(read(file));
   const onShell = logicalLines(md).filter(({ text }) => /(^|[\s`(])(node|cp|find|diff|jq|mkdir|ls|rm|git)\s[^\n]*\$ARGUMENTS/.test(text));
   if (onShell.length && !/`\^\[[^`\n]*\$`/.test(md)) bad(`${file}:${onShell[0].n}: puts $ARGUMENTS on a shell line but never states an anchored allow-list for it (a ^[…]…$ pattern in backticks)`);
 }
@@ -169,7 +180,7 @@ for (const f of fs.readdirSync(path.join(ROOT, '.claude/commands')).filter((x) =
 // ── every idempotency key template in the prose must fill in to a value the key rules accept ─────────────────
 // (an ISO timestamp holds ":" and an unbounded id can pass 80 characters; the examples above fill "<…>" with a plain "x", so they never noticed)
 const { assertKey } = require(path.join(ROOT, 'scripts/tracker/lib/contract.js'));
-for (const file of [...Object.values(FILES), ...fs.readdirSync(path.join(ROOT, '.claude/commands')).filter((x) => x.endsWith('.md')).map((f) => '.claude/commands/' + f)]) {
+for (const file of [...Object.values(FILES), ...fs.readdirSync(path.join(ROOT, 'commands')).filter((x) => x.endsWith('.md')).map((f) => 'commands/' + f)]) {
   const text = read(file);
   // the longest slug the prose allows ("at most N characters"); the key rules are then tested with a slug of exactly that length
   const slugMax = (text.match(/where `<slug>` is[^:\n]*?at most (\d+) characters/) || [])[1];

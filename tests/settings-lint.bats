@@ -67,7 +67,7 @@ curl_commands() {
       if [[ "$cmd" == $rule ]]; then matched=1; break; fi
     done
     [ "$matched" -eq 1 ] || unmatched="${unmatched}${cmd}"$'\n'
-  done < <(curl_commands "$REPO_ROOT"/.claude/commands/*.md)
+  done < <(curl_commands "$REPO_ROOT"/commands/*.md)
 
   if [ -n "$unmatched" ]; then
     echo "curl commands with no matching allowlist rule (each becomes a permission prompt):"

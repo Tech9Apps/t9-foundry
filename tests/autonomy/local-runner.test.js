@@ -291,7 +291,7 @@ describe('local-runner variant: the command line', () => {
 describe('local-runner variant: where a person learns about it', () => {
   const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
   test('the operator\'s guide, the setup skill and the design note name the generator, the one workflow it makes, and the three it refuses', () => {
-    for (const p of ['docs/autonomy.md', '.claude/skills/setup-ci.md', 'docs/local-runner-design.md']) {
+    for (const p of ['docs/autonomy.md', 'skills/setup-ci/SKILL.md', 'docs/local-runner-design.md']) {
       const t = read(p);
       assert.ok(t.includes('localize-workflow.js'), `${p} does not name the generator`);
       for (const w of ['qa-explore.yml', 'qa-nightly.yml', 'qa-on-pr.yml', 'qa-on-ticket.yml']) assert.ok(t.includes(w), `${p} does not name ${w}`);

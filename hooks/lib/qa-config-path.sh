@@ -25,3 +25,21 @@ resolve_qa_config() {
   done
   return 1
 }
+
+# For the production guards (prod-guard, env-detector, session-init, plugin-gate): the same answer, and when that finds nothing, walk up from the
+# project folder and the working directory, so a session started deep inside a project still has its patterns. The walk stops at the git root, or
+# outside a repository at $HOME or /. The tier gate does not use it: no config there means deny.
+resolve_guard_config() {
+  resolve_qa_config && return 0
+  local start dir
+  for start in "${CLAUDE_PROJECT_DIR:-}" "$PWD"; do
+    [ -n "$start" ] || continue
+    dir=$(cd "$start" 2>/dev/null && pwd -P) || continue
+    while :; do
+      if [ -f "$dir/qa-config.json" ]; then echo "$dir/qa-config.json"; return 0; fi
+      if [ -e "$dir/.git" ] || [ "$dir" = "/" ] || [ "$dir" -ef "${HOME:-/}" ]; then break; fi
+      dir=$(dirname "$dir")
+    done
+  done
+  return 1
+}

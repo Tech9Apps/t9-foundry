@@ -10,7 +10,7 @@ configurable re-runs, self-heal in v2.0) are on `v2/phase-2-self-heal`, stacked 
 | classifier, fingerprints, locator evidence | `scripts/triage/{classify,fingerprint,locators}.js`, `lib/text.js` |
 | planner (read-only tracker dedupe) | `scripts/triage/plan.js` |
 | the loop's spine: run → re-run failing specs → evidence → classify → plan | `scripts/triage/orchestrate.js` |
-| binding rubric; agent; command | `.claude/memory/failure-triage-rules.md`, `.claude/agents/QA-run-orchestrator.md`, `.claude/commands/run-and-triage.md` |
+| binding rubric; agent; command | `.claude/memory/failure-triage-rules.md`, `agents/QA-run-orchestrator.md`, `commands/run-and-triage.md` |
 | four seeded scenarios, run for real | `demo/scenarios/` (goldens by hand in `manifest.json`), `tests/triage/scenarios.test.js` |
 | prose-vs-code drift checks | `tests/helpers/{triage-rubric-check,orchestrator-drift-check}.js`, `tests/triage.bats` |
 
@@ -45,7 +45,7 @@ The principle: **code decides what evidence can settle; the model decides the re
 | act | existing gated commands | `/file-bug` (human review gate) or `cli.js comment`. Autonomy tiers that remove the gate are Phase 4. |
 | report | model | summarizes the triage report; never re-labels a failure the classifier proposed. |
 
-The agent is `.claude/agents/QA-run-orchestrator.md`; the binding rubric is `.claude/memory/failure-triage-rules.md`.
+The agent is `agents/QA-run-orchestrator.md`; the binding rubric is `.claude/memory/failure-triage-rules.md`.
 A drift test ties the rule ids in the rubric to the ones in code, as in Phase 1.
 
 ## Classes

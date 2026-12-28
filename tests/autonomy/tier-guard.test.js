@@ -635,3 +635,39 @@ describe('settings.json', () => {
     assert.deepEqual(found, covered);
   });
 });
+
+describe('the plugin CLI, qa', () => {
+  test('is denied in an unattended run under any spelling: it can reset the variable its own refusal reads', () => {
+    for (const c of ['qa tracker create-bug --stdin', 'QA_AUTONOMOUS=0 qa post-tests --parent 1', 'env -u QA_AUTONOMOUS qa', 'env --unset=QA_AUTONOMOUS qa tracker comment', 'unset QA_AUTONOMOUS; qa tracker link',
+      'bash bin/qa post-tests --parent 1', 'sh -x ./bin/qa', 'bin/qa tracker fetch 1', '/opt/plugins/qa/bin/qa', 'QA tracker fetch 1', '. bin/qa', 'timeout 30 qa report', 'nohup qa', 'env -i PATH=/bin qa',
+      'xargs -n1 qa tracker', 'find . -exec qa {} ;', 'sudo env qa tracker create-bug', 'bash -c "qa tracker create-bug"', 'true && qa run', 'echo "$(qa tracker fetch 1)"']) {
+      assert.ok(shape(c).includes('-:qa!qa'), `${c} -> ${JSON.stringify(shape(c))}`);
+    }
+  });
+
+  test('a file or argument merely named qa is not the CLI', () => {
+    for (const c of ['ls qa', 'cd qa', 'cat bin/qa', 'git add bin/qa', 'mkdir -p tests/qa', 'pytest qa', 'pytest tests/qa -q', 'npx playwright test qa', 'npm run qa', 'bash tests/run.sh qa', 'echo qa tracker', 'grep -r qa .']) {
+      assert.deepEqual(shape(c), [], c);
+    }
+  });
+
+  test('a wrapper inside a wrapper is still a command start', () => {
+    for (const c of ['echo tracker create-bug | env QA_AUTONOMOUS=0 xargs qa', 'echo tracker create-bug | env -u QA_AUTONOMOUS xargs -n 9 qa', 'env -u QA_AUTONOMOUS timeout 60 qa "$X" create-bug', 'sudo env qa', 'env nice -n 5 timeout 9 xargs qa']) {
+      assert.ok(shape(c).includes('-:qa!qa'), `${c} -> ${JSON.stringify(shape(c))}`);
+    }
+  });
+
+  test('a package, folder, script, target or service named qa is not the CLI', () => {
+    for (const c of ['pnpm --filter qa run test', 'npm --prefix qa run test', 'npm -w qa run test', 'yarn workspace qa run test', 'yarn --cwd qa run test', 'make -C qa report', 'docker compose run qa run',
+      'env -C qa npm test', 'npx -w qa playwright test', 'command -v qa', 'env CI=1 yarn workspace qa run test']) {
+      assert.deepEqual(shape(c), [], c);
+    }
+  });
+
+  test('every subcommand bin/qa has is one a wrapped call is recognised by', () => {
+    const cli = fs.readFileSync(path.join(__dirname, '../../bin/qa'), 'utf8');
+    const names = [...cli.matchAll(/^\s*([a-z][a-z-]*)\)/gm)].map((m) => m[1]);
+    assert.ok(names.length >= 9, String(names));
+    for (const n of names) assert.ok(shape(`flock lock qa ${n}`).includes('-:qa!qa'), n);
+  });
+});

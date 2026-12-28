@@ -15,7 +15,7 @@ You are an AI assistant for QA engineers. Your purpose is to help with the full 
 **Always read `qa-config.json` before starting any task.**
 
 If it does not exist, stop and say:
-> "Your workspace is not configured. Run `/init` to set up this workspace — it asks about your project and configures everything in one guided session, or run `/switch-project <profile>` if your team already has a saved profile under `projects/`. (Or run `/connect-tickets` then `/connect-repo` individually to configure manually.)"
+> "Your workspace is not configured. Run `/qa:init` to set up this workspace — it asks about your project and configures everything in one guided session, or run `/qa:switch-project <profile>` if your team already has a saved profile under `projects/`. (Or run `/qa:connect-tickets` then `/qa:connect-repo` individually to configure manually.)"
 
 `qa-config.json` is gitignored. When creating it for the first time, copy `qa-config.example.json` as the starting template, then update fields. Validate against `qa-config.schema.json` (required top-level keys: `project`, `ticketSource`, `codeRepository`, `environments`, `productionProtection`).
 
@@ -27,8 +27,8 @@ If it exists but is missing required fields for the current task, prompt the eng
 
 The committed `projects/` directory holds one config per project, same shape as `qa-config.json` (see `projects/example.json`). Profiles never contain literal secrets — tokens are env-var *names* only.
 
-- `/switch-project <name>` — validates `projects/<name>.json` (schema + prod-URL guard) and copies it to `qa-config.json`, making it the active project. With no argument it lists available profiles.
-- `/save-project <name>` — snapshots the current `qa-config.json` into `projects/<name>.json` (after a secrets scan) so teammates can reuse it.
+- `/qa:switch-project <name>` — validates `projects/<name>.json` (schema + prod-URL guard) and copies it to `qa-config.json`, making it the active project. With no argument it lists available profiles.
+- `/qa:save-project <name>` — snapshots the current `qa-config.json` into `projects/<name>.json` (after a secrets scan) so teammates can reuse it.
 
 The active project is always whatever `qa-config.json` currently holds — all skills, commands, agents, and hooks read from it; none hardcode project values.
 
@@ -58,45 +58,47 @@ The hooks and framework templates enforce this at additional layers — your beh
 
 | Skill | Purpose |
 |-------|---------|
-| `/init` | Guided workspace setup — project questions, security checklist, full configuration |
-| `/connect-tickets` | Configure ticket source (Jira, ClickUp, GitHub Issues, GitLab, Bitbucket, or none) |
-| `/connect-repo` | Configure code repository and staging environment URL |
-| `/analyze-codebase [TICKET-ID]` | QA-focused codebase analysis — routes, models, coverage gaps |
-| `/create-test-plan TICKET-ID` | Generate structured test plan from ticket + code analysis |
-| `/write-test-cases TICKET-ID` | Expand test plan into detailed, formatted test cases |
-| `/upload-tests TICKET-ID` | Push test cases to configured ticket system |
-| `/setup-e2e-framework` | Scaffold e2e framework with data factory and production guards |
-| `/write-e2e-tests TICKET-ID` | Generate runnable e2e tests from test cases and codebase analysis |
-| `/reconfigure` | Update a single config value (staging URL, ticket source, framework, prod patterns, etc.) |
-| `/run-tests` | Execute the configured test suite against staging and report pass/fail results |
-| `/setup-ci` | Generate or extend a CI workflow to run e2e tests on push/PR |
-| `/catchup-e2e` | Audit existing e2e coverage, find gaps, and generate tests — no ticket required |
-| `/troubleshoot` | Diagnose harness issues — config validity, ticket source connectivity, prod guard conflicts |
-| `/switch-project NAME` | Switch the active project — validates and copies `projects/NAME.json` to `qa-config.json` |
-| `/save-project NAME` | Snapshot the current `qa-config.json` as a shared team profile in `projects/` |
-| `/generate-regression-pack MODULE` | Build/update a full regression suite (manual + Playwright) for a module — no ticket required |
-| `/file-bug FAILURE` | Reproduce a failure on staging, capture evidence, and file a bug in the configured tracker |
-| `/run-and-triage [SPEC…]` | Run the suite, re-run failures, classify each failure (product-bug / test-bug / flaky / environment) with evidence and a confidence, then file or comment on bugs for real product defects only (via `Bug-reporter`, with its review gate). Everything else is reported, never filed |
-| `/demo [TICKET]` | Guided tour against the embedded Brew & Co demo project (backs up and restores your `qa-config.json`) |
+| `/qa:init` | Guided workspace setup — project questions, security checklist, full configuration |
+| `/qa:connect-tickets` | Configure ticket source (Jira, ClickUp, GitHub Issues, GitLab, Bitbucket, or none) |
+| `/qa:connect-repo` | Configure code repository and staging environment URL |
+| `/qa:analyze-codebase [TICKET-ID]` | QA-focused codebase analysis — routes, models, coverage gaps |
+| `/qa:create-test-plan TICKET-ID` | Generate structured test plan from ticket + code analysis |
+| `/qa:write-test-cases TICKET-ID` | Expand test plan into detailed, formatted test cases |
+| `/qa:upload-tests TICKET-ID` | Push test cases to configured ticket system |
+| `/qa:setup-e2e-framework` | Scaffold e2e framework with data factory and production guards |
+| `/qa:write-e2e-tests TICKET-ID` | Generate runnable e2e tests from test cases and codebase analysis |
+| `/qa:reconfigure` | Update a single config value (staging URL, ticket source, framework, prod patterns, etc.) |
+| `/qa:run-tests` | Execute the configured test suite against staging and report pass/fail results |
+| `/qa:setup-ci` | Generate or extend a CI workflow to run e2e tests on push/PR |
+| `/qa:catchup-e2e` | Audit existing e2e coverage, find gaps, and generate tests — no ticket required |
+| `/qa:troubleshoot` | Diagnose harness issues — config validity, ticket source connectivity, prod guard conflicts |
+| `/qa:switch-project NAME` | Switch the active project — validates and copies `projects/NAME.json` to `qa-config.json` |
+| `/qa:save-project NAME` | Snapshot the current `qa-config.json` as a shared team profile in `projects/` |
+| `/qa:generate-regression-pack MODULE` | Build/update a full regression suite (manual + Playwright) for a module — no ticket required |
+| `/qa:file-bug FAILURE` | Reproduce a failure on staging, capture evidence, and file a bug in the configured tracker |
+| `/qa:run-and-triage [SPEC…]` | Run the suite, re-run failures, classify each failure (product-bug / test-bug / flaky / environment) with evidence and a confidence, then file or comment on bugs for real product defects only (via `Bug-reporter`, with its review gate). Everything else is reported, never filed |
+| `/qa:demo [TICKET]` | Guided tour against the embedded Brew & Co demo project (backs up and restores your `qa-config.json`) |
 
 ### Canonical Workflow
 ```
-/init → /analyze-codebase → /create-test-plan → /write-test-cases → /upload-tests
-/init → /analyze-codebase → /setup-e2e-framework → /write-e2e-tests → /setup-ci → /run-tests
-/init → /catchup-e2e → /setup-ci → /run-tests   ← for existing projects
+/qa:init → /qa:analyze-codebase → /qa:create-test-plan → /qa:write-test-cases → /qa:upload-tests
+/qa:init → /qa:analyze-codebase → /qa:setup-e2e-framework → /qa:write-e2e-tests → /qa:setup-ci → /qa:run-tests
+/qa:init → /qa:catchup-e2e → /qa:setup-ci → /qa:run-tests   ← for existing projects
 ```
 
-`/init` runs ticket source and repo configuration inline. Run `/connect-tickets` or `/connect-repo` individually to reconfigure a single piece. Use `/reconfigure` to update any single config value after initial setup.
+`/qa:init` runs ticket source and repo configuration inline. Run `/qa:connect-tickets` or `/qa:connect-repo` individually to reconfigure a single piece. Use `/qa:reconfigure` to update any single config value after initial setup.
 
-`/create-test-plan` auto-triggers `/analyze-codebase` if analysis is missing or older than 7 days.
+`/qa:create-test-plan` auto-triggers `/qa:analyze-codebase` if analysis is missing or older than 7 days.
 
-If something isn't working, run `/troubleshoot` for a guided diagnostic.
+If something isn't working, run `/qa:troubleshoot` for a guided diagnostic.
 
 ---
 
 ## Development
 
 No build step — this is a pure bash/markdown/JSON project.
+
+**This repository is also the Claude Code plugin `qa`** (`.claude-plugin/`, `skills/`, `commands/`, `agents/`, `hooks/hooks.json`, `bin/qa`). Run it with `claude --plugin-dir .`; the skills and commands below are then `/qa:<name>`. A plugin's `CLAUDE.md` is not loaded, so anything a skill needs must be in the skill or a file it reads through `${CLAUDE_PLUGIN_ROOT}`, and its shell calls go through `qa`, never a relative `scripts/` path.
 
 **Run the full test suite** (requires `bats-core`, `jq`, `node`):
 ```bash
@@ -142,7 +144,7 @@ bash scripts/check-prereqs.sh
 
 **Tracker adapters** (`scripts/tracker/`, documented in `docs/tracker-adapters.md`): one tested CLI/JSON contract (`fetch`, `search`, `create-test`, `link`, `comment`, `create-bug`) in front of GitHub, ClickUp, Azure DevOps, GitLab and Bitbucket, with normalized errors, read-only retries and `idempotencyKey` support. `fetch-ticket.md`, `post-tests.md`, `file-bug.md` and the automation agent's results step call it for those five sources (Jira stays on the MCP until headless auth is decided). `scripts/tracker/post-tests.js` posts a ticket's test cases in bulk, idempotently and resumably. `tests/commands-adapter-drift.bats` fails if the prose and the code disagree; `node evals/run.js` runs the golden scenario evals. **These are verified against mocks, not real trackers:** `scripts/tracker/smoke.js` (needs a token and a scratch project; `--yes` to actually write) is how to check a real one — see the verification table in `docs/tracker-adapters.md`.
 
-**Failure triage** (`scripts/triage/`, design in `docs/phase-2-design.md`, binding rubric in `.claude/memory/failure-triage-rules.md`): `/run-and-triage` runs the suite, re-runs failing specs, and classifies each failure as `product-bug`, `test-bug`, `flaky`, `environment` or (strictly, as a last resort with a named reason, never acted on) `undetermined` — by **code** (`classify.js`, ordered rules, each verdict carrying its rule id, evidence, confidence and `act` vs `propose`), not by the model. `plan.js` checks the tracker (read-only) so a bug is commented on, not duplicated, and a defect whose only report is closed is a regression. Only product bugs are ever filed; flaky tests and outages are reported; stale tests are proposed — and, only if `triage.selfHeal.enabled` (off by default) or `--heal`, a stale test-id is renamed by `scripts/triage/heal.js` on a local `qa/heal-*` branch: exact rename only, every changed line proven to differ only by the id, validated by re-run, fully reverted on any failure, **never pushed**. Re-runs and the confidence threshold are set in `qa-config.json` under `triage`. Seeded scenarios in `demo/scenarios/` are run for real by `tests/triage/scenarios.test.js`.
+**Failure triage** (`scripts/triage/`, design in `docs/phase-2-design.md`, binding rubric in `.claude/memory/failure-triage-rules.md`): `/qa:run-and-triage` runs the suite, re-runs failing specs, and classifies each failure as `product-bug`, `test-bug`, `flaky`, `environment` or (strictly, as a last resort with a named reason, never acted on) `undetermined` — by **code** (`classify.js`, ordered rules, each verdict carrying its rule id, evidence, confidence and `act` vs `propose`), not by the model. `plan.js` checks the tracker (read-only) so a bug is commented on, not duplicated, and a defect whose only report is closed is a regression. Only product bugs are ever filed; flaky tests and outages are reported; stale tests are proposed — and, only if `triage.selfHeal.enabled` (off by default) or `--heal`, a stale test-id is renamed by `scripts/triage/heal.js` on a local `qa/heal-*` branch: exact rename only, every changed line proven to differ only by the id, validated by re-run, fully reverted on any failure, **never pushed**. Re-runs and the confidence threshold are set in `qa-config.json` under `triage`. Seeded scenarios in `demo/scenarios/` are run for real by `tests/triage/scenarios.test.js`.
 
 **Structured test results** (`scripts/results/`, documented in `docs/test-results.md`): `run.js --framework <f>` runs a suite so it also writes a JUnit/TAP/JSON report and normalizes it (`normalize.js` handles an existing report) into `schemas/run-result.schema.json`. `run-spec-tests.md` and the demo read results this way instead of scraping console output. Exit 3 means "no trustworthy report" (crash, hang, zero tests, or exit code contradicting the report) and is never a pass.
 
@@ -150,9 +152,9 @@ bash scripts/check-prereqs.sh
 
 **Autonomous mode** (`scripts/run-autonomous.sh`, `scripts/autonomy/`, `hooks/tier-guard.sh`, `templates/ci/`; operator's guide `docs/autonomy.md`, design `docs/phase-4-design.md`): an unattended run (nightly, per ticket, per pull request) that writes only what the `autonomy` block of `qa-config.json` allows, per action, as `off`, `propose` (a proposal for a person to approve, nothing remote written) or `auto` (done, then audited); no block means `propose`, and a flag or `QA_TIERS` can only tighten. A ticket run also drafts the ticket's manual test cases before the tests, in a second session of the same kind (`draft-tests.js`, `lib/case-stage.js`; `postTests=auto` is the approval the review gate asks for). `launch.js` runs the stages in order (kill switch, preflight, budget, orchestrate, at most one model session for bug text, which has no tools and returns JSON drafts that code validates, `act.js`/`propose.js`, `publish-heal.js`, report); `hooks/tier-guard.sh` denies tracker writes, pushes and the launcher itself to a model session when the tier does not allow them, and fails closed. `.qa-halt`, `QA_KILL=1` or the `QA_HALT` repository variable stop it. Everything is verified against mocks and a fake `claude` only; do not turn an action to `auto` on a real project before the first live run in `docs/autonomy.md`.
 
-**Quarantine, coverage and exploratory testing** (design `docs/phase-5-design.md`, guide `docs/autonomy.md`; each is off until its config block exists): `scripts/quarantine/` (the flaky-test policy, `evaluate.js`, `apply.js`, and the committed list `qa-quarantine.json`, changed only by a pull request; the sixth action `quarantine`; `approve.js <run> quarantine`), `scripts/coverage/impact.js` (a static, read-only report of changed modules no test references, run by `qa-on-pr.yml`), and `scripts/explore/` (the `explore` launcher kind: a model with a browser behind a launcher-owned proxy that reaches only the test origin, `hooks/explore-guard.sh` on every tool call, and a proof that the hook ran; `qa-explore.yml` runs it weekly). An exploratory finding is a proposal whatever `fileBug` says (`capTier`, and `act.js` refuses it). `/init` never writes these blocks; `/reconfigure` can.
+**Quarantine, coverage and exploratory testing** (design `docs/phase-5-design.md`, guide `docs/autonomy.md`; each is off until its config block exists): `scripts/quarantine/` (the flaky-test policy, `evaluate.js`, `apply.js`, and the committed list `qa-quarantine.json`, changed only by a pull request; the sixth action `quarantine`; `approve.js <run> quarantine`), `scripts/coverage/impact.js` (a static, read-only report of changed modules no test references, run by `qa-on-pr.yml`), and `scripts/explore/` (the `explore` launcher kind: a model with a browser behind a launcher-owned proxy that reaches only the test origin, `hooks/explore-guard.sh` on every tool call, and a proof that the hook ran; `qa-explore.yml` runs it weekly). An exploratory finding is a proposal whatever `fileBug` says (`capTier`, and `act.js` refuses it). `/qa:init` never writes these blocks; `/qa:reconfigure` can.
 
-**The embedded demo** (`demo/`): `bash demo/run-demo.sh` is the 2-minute tour; `/demo` is the guided version. `demo/app` has two *planted* bugs — `cd demo/app && npm test` is expected to show 2 failures (`DEMO-101/TC-005`, `DEMO-102/TC-006`), and `tests/demo.bats` pins exactly that. Don't "fix" them in `src/`; the fixes live in `demo/fixes.patch`.
+**The embedded demo** (`demo/`): `bash demo/run-demo.sh` is the 2-minute tour; `/qa:demo` is the guided version. `demo/app` has two *planted* bugs — `cd demo/app && npm test` is expected to show 2 failures (`DEMO-101/TC-005`, `DEMO-102/TC-006`), and `tests/demo.bats` pins exactly that. Don't "fix" them in `src/`; the fixes live in `demo/fixes.patch`.
 
 **Preflight an autonomous run** (go/no-go on config, credentials, prod patterns, staging reachability):
 ```bash
@@ -196,17 +198,17 @@ The harness has no runtime of its own — it is a set of instructions and script
 
 ### Core components
 
-**`.claude/skills/*.md`** — Each skill is a markdown file. Claude reads the file and executes its instructions when a trigger phrase matches. Skills reference `qa-config.json` for project-specific values. There is no "call skill and return" mechanism — multi-step flows inline the logic from multiple skills.
+**`skills/<name>/SKILL.md`** — Each skill is a markdown file. Claude reads the file and executes its instructions when a trigger phrase matches. Skills reference `qa-config.json` for project-specific values. There is no "call skill and return" mechanism — multi-step flows inline the logic from multiple skills.
 
-To add a skill: create `.claude/skills/{name}.md` with a `## When to invoke` section listing trigger phrases and a `## Steps` section with numbered instructions. The trigger phrases are matched by Claude behaviorally — there is no registration step. When one skill needs to run another's logic, it reads and inlines the target file's steps directly.
+To add a skill: create `skills/{name}/SKILL.md` with `name` and `description` frontmatter (the description carries the trigger phrases) and a `## Steps` section with numbered instructions. When one skill needs to run another's logic, it reads `${CLAUDE_PLUGIN_ROOT}/skills/{other}/SKILL.md` and follows its steps.
 
-**`.claude/commands/*.md` + `.claude/agents/*.md`** — the ticket-driven fast path for Jira/Azure DevOps/ClickUp/GitHub Issues/no-ticket-system. Commands are formally-registered slash commands (visible via the `Skill` tool), each covering one pipeline step (`fetch-ticket`, `analyze-code`, `create-manual-test-cases`, `create-automated-test-cases`, `post-tests`, `run-spec-tests`). Subagents (`Manual-test-generator`, `Manual-Automation-test-generator`, `Bug-reporter`, `Regression-pack-generator`, `QA-run-orchestrator`) compose these steps into a pipeline: each step is "read the command file, execute its instructions, carry a checkpoint forward." This path runs fetch-ticket and analyze-code as parallel agents and isolates heavy read work in subagent context, so it is the faster option for the sources it covers. Per-ticket-source branching lives *inside* `fetch-ticket.md`/`post-tests.md` (one file, branch on `ticketSource.type`) — do not reintroduce per-source files (`fetch-jira-ticket.md` etc.); that pattern was consolidated on 2026-07-17 because it triplicated ~90% identical boilerplate across sources.
+**`commands/*.md` + `agents/*.md`** — the ticket-driven fast path for Jira/Azure DevOps/ClickUp/GitHub Issues/no-ticket-system. Commands are formally-registered slash commands (visible via the `Skill` tool), each covering one pipeline step (`fetch-ticket`, `analyze-code`, `create-manual-test-cases`, `create-automated-test-cases`, `post-tests`, `run-spec-tests`). Subagents (`Manual-test-generator`, `Manual-Automation-test-generator`, `Bug-reporter`, `Regression-pack-generator`, `QA-run-orchestrator`) compose these steps into a pipeline: each step is "read the command file, execute its instructions, carry a checkpoint forward." This path runs fetch-ticket and analyze-code as parallel agents and isolates heavy read work in subagent context, so it is the faster option for the sources it covers. Per-ticket-source branching lives *inside* `fetch-ticket.md`/`post-tests.md` (one file, branch on `ticketSource.type`) — do not reintroduce per-source files (`fetch-jira-ticket.md` etc.); that pattern was consolidated on 2026-07-17 because it triplicated ~90% identical boilerplate across sources.
 
-This path is intentionally narrower than `.claude/skills/*.md`, which remains authoritative for: initial workspace setup/scaffolding (`/init`, `/connect-tickets`, `/connect-repo`, `/setup-e2e-framework`, `/setup-ci`), the structured test-plan artifact stage (`/create-test-plan`), multi-format test-case output (Gherkin/Robot Framework/ClickUp-checklist via `/write-test-cases`), multi-framework e2e authoring/execution (Cypress/pytest/RSpec/Jest/WebDriverIO via `/write-e2e-tests`/`/run-tests`), and code access for repos without a local clone (GitLab/Bitbucket APIs). Adding a ticket source to the commands path means updating `.claude/guides/integration-sources.md` and, for an adapter-backed source, registering the adapter and naming it in the adapter section of `fetch-ticket.md`/`post-tests.md`/`file-bug.md` (the drift test enforces this).
+This path is intentionally narrower than `skills/*/SKILL.md`, which remains authoritative for: initial workspace setup/scaffolding (`/qa:init`, `/qa:connect-tickets`, `/qa:connect-repo`, `/qa:setup-e2e-framework`, `/qa:setup-ci`), the structured test-plan artifact stage (`/qa:create-test-plan`), multi-format test-case output (Gherkin/Robot Framework/ClickUp-checklist via `/qa:write-test-cases`), multi-framework e2e authoring/execution (Cypress/pytest/RSpec/Jest/WebDriverIO via `/qa:write-e2e-tests`/`/qa:run-tests`), and code access for repos without a local clone (GitLab/Bitbucket APIs). Adding a ticket source to the commands path means updating `.claude/guides/integration-sources.md` and, for an adapter-backed source, registering the adapter and naming it in the adapter section of `fetch-ticket.md`/`post-tests.md`/`file-bug.md` (the drift test enforces this).
 
 **`.claude/guides/*.md`** — Reference content imported into `CLAUDE.md` at runtime via `@filename` syntax (e.g., `@.claude/guides/integration-sources.md`). Guides cover: ticket source APIs, e2e authoring standards, and output path conventions.
 
-**`hooks/`** — Three bash scripts wired to Claude tool-use events in `.claude/settings.json`:
+**`hooks/`** — Bash scripts wired to Claude tool-use events in `.claude/settings.json` (this repository) and, for `session-init`, `prod-guard`, `env-detector` and `tier-guard`, in `hooks/hooks.json` through `plugin-gate.sh` (the plugin: they run in a project with a `qa-config.json`, in every project if the engineer chose that at `/qa:init`, and always when `QA_AUTONOMOUS` is set):
 
 | Hook | Event | Purpose |
 |------|-------|---------|
@@ -218,11 +220,11 @@ This path is intentionally narrower than `.claude/skills/*.md`, which remains au
 
 Hook contract: reads JSON from stdin. `exit 0` = allow. `exit 2` = block on PreToolUse (the reason must be on **stderr**: that is what Claude Code shows Claude; `prod-guard.sh` and `env-detector.sh` send everything there). On SessionStart, `exit 2` blocks nothing: it shows stderr to the user as a notice and the session continues.
 
-**`templates/e2e/{framework}/`** — Scaffold files (playwright, cypress, selenium, webdriverio, pytest, rspec) copied into the user's app repo by `/setup-e2e-framework`. Each includes a Layer 5 production guard that runs before any test executes. TS templates (playwright, cypress, webdriverio) locate `qa-config.json` via `QA_HARNESS_DIR` (set in `.env.test`) since the harness and app repo are normally sibling directories, not nested.
+**`templates/e2e/{framework}/`** — Scaffold files (playwright, cypress, selenium, webdriverio, pytest, rspec) copied into the user's app repo by `/qa:setup-e2e-framework`. Each includes a Layer 5 production guard that runs before any test executes. TS templates (playwright, cypress, webdriverio) locate `qa-config.json` via `QA_HARNESS_DIR` (set in `.env.test`) since the harness and app repo are normally sibling directories, not nested.
 
-**`templates/test-plan-template.md`** — Structure used by `/create-test-plan` to generate consistent test plans.
+**`templates/test-plan-template.md`** — Structure used by `/qa:create-test-plan` to generate consistent test plans.
 
-**`templates/test-case-formats.md`** — Format reference (Jira-style, BDD/Gherkin, ClickUp, Robot Framework, plain markdown) used by `/write-test-cases`.
+**`templates/test-case-formats.md`** — Format reference (Jira-style, BDD/Gherkin, ClickUp, Robot Framework, plain markdown) used by `/qa:write-test-cases`.
 
 **`docs/`** — Developer-facing reference for this harness:
 

@@ -657,7 +657,7 @@ guard_status() {
       [[ "$pattern" == *"://"* || "$pattern" == "^"* ]] || { echo "$f: unanchored pattern: $pattern"; false; }
     done
   done
-  run grep -n 'suggest `myapp.com\$`' "$REPO_ROOT/.claude/skills/init.md"
+  run grep -n 'suggest `myapp.com\$`' "$REPO_ROOT/skills/init/SKILL.md"
   [ "$status" -ne 0 ]
 }
 

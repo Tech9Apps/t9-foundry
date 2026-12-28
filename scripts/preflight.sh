@@ -4,13 +4,17 @@
 # Verifies — before anything is generated, posted, or executed — that the workspace
 # is configured safely enough to run with nobody watching. Exit 0 = go, 1 = no-go.
 #
-# Usage: scripts/preflight.sh [--skip-network] [--config <path>]
+# Usage: scripts/preflight.sh [--skip-network] [--config <path>] [--project <dir>]
 #   --skip-network   skip the staging reachability check and `gh auth status`
 #   --config <path>  check this config file instead of resolving qa-config.json
+#   --project <dir>  the project that holds qa-config.json, when it is not this harness (the plugin passes it)
 #
 # bash 3.2 compatible (macOS default shell).
 
 set -uo pipefail
+
+# The plugin names its skills /qa:…; bin/qa sets this. Empty in a harness checkout.
+S="${QA_SKILL_PREFIX:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -19,11 +23,13 @@ source "$REPO_ROOT/hooks/lib/guard-mode.sh"
 
 SKIP_NETWORK=0
 CONFIG_OVERRIDE=""
+PROJECT_DIR="$REPO_ROOT"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --skip-network) SKIP_NETWORK=1 ;;
     --config) shift; CONFIG_OVERRIDE="${1:-}" ;;
-    -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --project) shift; PROJECT_DIR=$(cd "${1:-}" 2>/dev/null && pwd) || { echo "--project is not a directory" >&2; exit 2; } ;;
+    -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -48,7 +54,7 @@ else
 fi
 
 # ── Config ───────────────────────────────────────────────────────────────────
-cd "$REPO_ROOT" || exit 1
+cd "$PROJECT_DIR" || exit 1
 if [ -n "$CONFIG_OVERRIDE" ]; then
   CFG="$CONFIG_OVERRIDE"
   [ -f "$CFG" ] || CFG=""
@@ -56,7 +62,7 @@ else
   CFG=$(resolve_qa_config || echo "")
 fi
 if [ -z "$CFG" ]; then
-  fail "qa-config.json not found" "run /init or /switch-project <profile>"
+  fail "qa-config.json not found" "run /${S}init or /${S}switch-project <profile>"
   echo ""; echo "  Cannot continue without a config."; exit 1
 fi
 if ! jq -e . "$CFG" >/dev/null 2>&1; then
@@ -67,7 +73,7 @@ ok "qa-config.json found and parses ($CFG)"
 
 for key in project ticketSource codeRepository environments productionProtection; do
   if [ "$(jq -r --arg k "$key" 'has($k)' "$CFG")" != "true" ]; then
-    fail "required config section missing: $key" "run /init or /reconfigure"
+    fail "required config section missing: $key" "run /${S}init or /${S}reconfigure"
   fi
 done
 
@@ -90,7 +96,7 @@ while IFS= read -r line; do
 done < <(jq -r '.productionProtection.prodUrlPatterns[]? // empty' "$CFG")
 
 if [ -z "$STAGING_URL" ]; then
-  fail "environments.testEnvironmentBaseUrl is not set" "run /reconfigure"
+  fail "environments.testEnvironmentBaseUrl is not set" "run /${S}reconfigure"
 else
   ok "staging URL: $STAGING_URL"
 fi
@@ -105,7 +111,7 @@ if [ -n "$STAGING_URL" ] && command -v node >/dev/null 2>&1 && [ -f "$REPO_ROOT/
 fi
 
 if [ "${#PATTERNS[@]}" -eq 0 ]; then
-  fail "productionProtection.prodUrlPatterns is empty" "add your production URL regexes with /reconfigure"
+  fail "productionProtection.prodUrlPatterns is empty" "add your production URL regexes with /${S}reconfigure"
 else
   ok "${#PATTERNS[@]} production URL pattern(s) configured"
   for p in "${PATTERNS[@]}"; do
@@ -221,7 +227,7 @@ case "$TYPE" in
       gitlab)    check_token GITLAB_TOKEN ;;
       bitbucket) check_token BITBUCKET_TOKEN
                  if [ -z "$(jq -r '.ticketSource.bitbucket.username // empty' "$CFG")" ]; then
-                   fail "ticketSource.bitbucket.username is not set" "Bitbucket app passwords need username:app_password — run /reconfigure"
+                   fail "ticketSource.bitbucket.username is not set" "Bitbucket app passwords need username:app_password — run /${S}reconfigure"
                  fi ;;
     esac ;;
   github)
@@ -241,16 +247,16 @@ esac
 # ── App repo: Layer 5 can find this config ───────────────────────────────────
 LOCAL_PATH=$(jq -r '.codeRepository.localPath // ""' "$CFG")
 if [ -n "$LOCAL_PATH" ]; then
-  case "$LOCAL_PATH" in /*|~*) APP_DIR="${LOCAL_PATH/#\~/$HOME}" ;; *) APP_DIR="$REPO_ROOT/$LOCAL_PATH" ;; esac
+  case "$LOCAL_PATH" in /*|~*) APP_DIR="${LOCAL_PATH/#\~/$HOME}" ;; *) APP_DIR="$PROJECT_DIR/$LOCAL_PATH" ;; esac
   if [ -d "$APP_DIR" ]; then
     APP_DIR="$(cd "$APP_DIR" && pwd)"
     ok "app repo found: $APP_DIR"
     if [ -f "$APP_DIR/.env.test" ]; then
       HARNESS_LINE=$(grep -E '^QA_HARNESS_DIR=' "$APP_DIR/.env.test" | tail -1 | cut -d= -f2- || true)
       if [ -z "$HARNESS_LINE" ]; then
-        fail ".env.test has no QA_HARNESS_DIR" "add QA_HARNESS_DIR=$REPO_ROOT so the Layer 5 runtime guard can find qa-config.json"
+        fail ".env.test has no QA_HARNESS_DIR" "add QA_HARNESS_DIR=$PROJECT_DIR so the Layer 5 runtime guard can find qa-config.json"
       elif [ ! -f "$HARNESS_LINE/qa-config.json" ]; then
-        fail ".env.test QA_HARNESS_DIR does not contain qa-config.json ($HARNESS_LINE)" "set QA_HARNESS_DIR=$REPO_ROOT"
+        fail ".env.test QA_HARNESS_DIR does not contain qa-config.json ($HARNESS_LINE)" "set QA_HARNESS_DIR=$PROJECT_DIR"
       else
         ok "app repo .env.test QA_HARNESS_DIR resolves to this harness"
       fi
@@ -258,7 +264,7 @@ if [ -n "$LOCAL_PATH" ]; then
       warn "no .env.test in the app repo" "copy .env.test.example to .env.test and fill it in before running tests"
     fi
   else
-    fail "codeRepository.localPath does not exist: $APP_DIR" "run /connect-repo"
+    fail "codeRepository.localPath does not exist: $APP_DIR" "run /${S}connect-repo"
   fi
 else
   warn "codeRepository.localPath is not set" "code analysis and test execution need a local app repo"

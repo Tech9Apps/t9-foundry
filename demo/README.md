@@ -12,15 +12,15 @@ bugs that the tests find. It runs entirely on your machine — no accounts, no t
 | I have… | Do this | You get |
 |---|---|---|
 | **2 minutes**, no Claude needed | `bash demo/run-demo.sh` | A narrated tour: a real ticket, real test cases, real test runs that find real bugs, the production guards blocking commands, a preflight check, and the fix proven green. Nothing in your tree is modified. |
-| **15 minutes** and Claude Code | Open this repo in Claude Code and run `/demo` | The same story, but *you* drive the real commands (`/analyze-codebase`, `/create-test-plan`, `/write-test-cases`, `/file-bug`) against the app, one step at a time, comparing your output to the samples. |
+| **15 minutes** and Claude Code | In this repository run `claude --plugin-dir .`, then `/qa:demo` | The same story, but *you* drive the real commands (`/qa:analyze-codebase`, `/qa:create-test-plan`, `/qa:write-test-cases`, `/qa:file-bug`) against the app, one step at a time, comparing your output to the samples. |
 | **2 more minutes** | `bash demo/run-demo.sh --tracker` | The tour plus **Act 8**: everything is posted to an in-memory tracker (`github`, `clickup`, `azure`, `gitlab` or `bitbucket`) through the real adapter CLI — tickets fetched, 26 test cases linked, 2 bugs filed, results commented — then run again (nothing duplicated) and hit with a dropped connection mid-write (still no duplicate). Also runnable alone: `node demo/tracker-demo.js --tracker clickup`. |
 | **5 minutes** to read | Browse [`demo/expected/`](expected/) | The artifacts a run produces: test cases, bug reports, a run report. |
 
-Needs: `bash`, `node` ≥ 20, `jq`, `patch` for the tour; [Claude Code](https://claude.ai/code) for `/demo`.
+Needs: `bash`, `node` ≥ 20, `jq`, `patch` for the tour; [Claude Code](https://claude.ai/code) for `/qa:demo`.
 No `npm install` anywhere — the app has zero dependencies.
 
 > **Spoiler warning.** The tour, `expected/bug-*.md`, `fixes.patch` and `apply-fixes.sh` reveal the planted bugs.
-> To hunt blind, run `/demo` and let it find them for you.
+> To hunt blind, run `/qa:demo` and let it find them for you.
 
 ## The story
 
@@ -38,11 +38,11 @@ Then the path, and what each step is worth to you:
 | Step | What happens | Harness command | Why it helps |
 |---|---|---|---|
 | 1. Read the ticket | Acceptance criteria and risk notes become the spec | `/fetch-ticket` (or paste, when there is no tracker) | Tests start from requirements, not guesses |
-| 2. Understand the code | Routes, validation, selectors, API calls are mapped | `/analyze-codebase` | Test cases reference what the code *actually* does |
-| 3. Write test cases | Positive, negative, boundary and UI cases, each traced to an acceptance criterion | `/create-test-plan`, `/write-test-cases` | Coverage you can audit; nothing skipped quietly |
-| 4. Run automation | Cases run against the app | `/run-tests`, `/write-e2e-tests` | Fast, repeatable feedback |
+| 2. Understand the code | Routes, validation, selectors, API calls are mapped | `/qa:analyze-codebase` | Test cases reference what the code *actually* does |
+| 3. Write test cases | Positive, negative, boundary and UI cases, each traced to an acceptance criterion | `/qa:create-test-plan`, `/qa:write-test-cases` | Coverage you can audit; nothing skipped quietly |
+| 4. Run automation | Cases run against the app | `/qa:run-tests`, `/qa:write-e2e-tests` | Fast, repeatable feedback |
 | 5. Triage | Is the test wrong, flaky, the environment, or a real bug? | (judgment, assisted) | The hours testers actually spend |
-| 6. File the bug | Steps, expected vs actual, evidence, severity, suspected area | `/file-bug` | A report a developer can act on without a meeting |
+| 6. File the bug | Steps, expected vs actual, evidence, severity, suspected area | `/qa:file-bug` | A report a developer can act on without a meeting |
 | 7. Stay safe | Five guard layers keep tests off production | hooks, `scripts/preflight.sh` | You can let it run with confidence |
 
 ## What to notice
@@ -66,29 +66,29 @@ npm test                   # 22 checks: 20 pass, 2 fail (the planted bugs)
 ```
 
 Sign in with `ada@brewandco.test` / `espresso123`. The UI uses `data-testid` attributes throughout, so browser
-tests (Playwright via `/setup-e2e-framework` + `/write-e2e-tests`) have stable hooks to aim at.
+tests (Playwright via `/qa:setup-e2e-framework` + `/qa:write-e2e-tests`) have stable hooks to aim at.
 
 Repeat the demo any time:
 
 ```bash
 bash demo/apply-fixes.sh            # fix the bugs   → npm test is green
 bash demo/apply-fixes.sh --revert   # break them again
-bash demo/restore-demo-config.sh    # after /demo: put your own qa-config.json back
+bash demo/restore-demo-config.sh    # after /qa:demo: put your own qa-config.json back
 ```
 
 ## What's real, and what's simplified
 
 Real: the hooks and guards, `scripts/preflight.sh`, the app and its bugs, the test runs, the harness commands you
-drive in `/demo`. Simplified, on purpose:
+drive in `/qa:demo`. Simplified, on purpose:
 
-- **No ticket system in `/demo`.** The demo config uses `ticketSource.type: "none"`, so test cases and bug reports are
+- **No ticket system in `/qa:demo`.** The demo config uses `ticketSource.type: "none"`, so test cases and bug reports are
   saved as files (under `demo/output/`, git-ignored). With a tracker connected, the same cases are uploaded and bugs
   filed there — after your approval. `--tracker` shows that half using an **in-memory** tracker: the adapter CLI,
   schemas, retries and idempotency are the real code, only the network is replaced
   (see [`docs/tracker-adapters.md`](../docs/tracker-adapters.md)). It proves the adapter logic, not that a real
   tracker agrees. The harness's *commands* don't call the adapters yet.
 - **API-level automation.** The automated checks call the app's API in-process (plain `node --test`) so the demo
-  needs no browser download. Real projects usually add browser tests; `/demo` step 8 generates them (installed under the
+  needs no browser download. Real projects usually add browser tests; `/qa:demo` step 8 generates them (installed under the
   git-ignored `demo/app/e2e/`, never in the app's own `package.json`). Optional, and not part of the repo's automated checks.
 - **Sample outputs are illustrative.** [`expected/`](expected/) shows the *shape and quality bar* of generated
   artifacts. Your run will word things differently — that's fine.
@@ -100,7 +100,7 @@ demo/
 ├── README.md                this file
 ├── run-demo.sh              the 2-minute tour (no install, no AI); --tracker adds Act 8
 ├── tracker-demo.js          Act 8 on its own: post everything to an in-memory tracker
-├── qa-config.demo.json      workspace config for the demo project (installed by /demo, with a backup)
+├── qa-config.demo.json      workspace config for the demo project (installed by /qa:demo, with a backup)
 ├── use-demo-config.sh       install the demo config (backs up yours)   restore-demo-config.sh  undo it
 ├── apply-fixes.sh           spoiler: fix / re-break the planted bugs   fixes.patch  the two one-line fixes
 ├── tickets/                 DEMO-101 … DEMO-103

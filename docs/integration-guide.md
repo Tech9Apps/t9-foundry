@@ -13,8 +13,8 @@ Step-by-step setup for each supported ticket source and code repository.
 **Prerequisites:** Atlassian account with access to the Jira project.
 
 1. Sign in to the Atlassian MCP integration at claude.ai → Integrations → Atlassian
-2. Open this workspace: `claude`
-3. Run `/connect-tickets` — Claude will verify MCP connectivity and ask for your project key
+2. Open your project: `claude` (with the `qa` plugin installed)
+3. Run `/qa:connect-tickets` — Claude will verify MCP connectivity and ask for your project key
 4. Find your project key in Jira: it's the prefix on all your tickets (e.g., `MYAPP` in `MYAPP-123`)
 
 **What gets configured in qa-config.json:**
@@ -39,7 +39,7 @@ Step-by-step setup for each supported ticket source and code repository.
 2. Add to your shell profile: `export AZURE_DEVOPS_PAT=xxxxxxxx`
 3. Restart your terminal
 4. Find your organization and project names: they're in your Azure DevOps URL — `https://dev.azure.com/{organization}/{project}`
-5. Run `/switch-project <profile>` if a teammate already saved a profile for the project, or set the values via `/reconfigure` / `/init`
+5. Run `/qa:switch-project <profile>` if a teammate already saved a profile for the project, or set the values via `/qa:reconfigure` / `/qa:init`
 
 **What gets configured in qa-config.json:**
 ```json
@@ -63,7 +63,7 @@ Step-by-step setup for each supported ticket source and code repository.
 2. Add to your shell profile: `export CLICKUP_TOKEN=pk_xxxxxxxx`
 3. Restart your terminal
 4. Find your List ID: open a list in ClickUp → the number in the URL is the list ID
-5. Run `/connect-tickets` and select ClickUp
+5. Run `/qa:connect-tickets` and select ClickUp
 
 **What gets configured:**
 ```json
@@ -86,7 +86,7 @@ brew install gh
 gh auth login
 ```
 
-1. Run `/connect-tickets` and select GitHub Issues
+1. Run `/qa:connect-tickets` and select GitHub Issues
 2. Provide your repo in `owner/repo` format
 3. Claude will create a `test-case` label in your repo if it doesn't exist
 
@@ -109,7 +109,7 @@ gh auth login
 1. Generate a token: GitLab → Preferences → Access Tokens → create with `api` scope
 2. Add to shell profile: `export GITLAB_TOKEN=glpat-xxxxxx`
 3. Find your project ID: GitLab project → Settings → General (shown at top)
-4. Run `/connect-tickets` and select GitLab Issues
+4. Run `/qa:connect-tickets` and select GitLab Issues
 
 ---
 
@@ -119,7 +119,7 @@ gh auth login
 
 1. Generate: Bitbucket → Personal Settings → App passwords
 2. Add to shell profile: `export BITBUCKET_TOKEN=your_app_password`
-3. Run `/connect-tickets` and select Bitbucket Issues
+3. Run `/qa:connect-tickets` and select Bitbucket Issues
 
 ---
 
@@ -131,7 +131,7 @@ gh auth login
 gh auth login   # if not already authenticated
 ```
 
-Run `/connect-repo`, select GitHub, and provide `owner/repo`. Claude will verify access via `gh repo view`.
+Run `/qa:connect-repo`, select GitHub, and provide `owner/repo`. Claude will verify access via `gh repo view`.
 
 **Codebase analysis modes:**
 - **Local clone (recommended):** Set `localPath` to the local repo path for fast, direct file access
@@ -142,14 +142,14 @@ Run `/connect-repo`, select GitHub, and provide `owner/repo`. Claude will verify
 ### GitLab
 
 1. Set `GITLAB_TOKEN` (same token as GitLab Issues above)
-2. Run `/connect-repo`, select GitLab, provide project ID and host
+2. Run `/qa:connect-repo`, select GitLab, provide project ID and host
 
 ---
 
 ### Bitbucket
 
 1. Set `BITBUCKET_TOKEN`
-2. Run `/connect-repo`, select Bitbucket, provide workspace and repo slugs
+2. Run `/qa:connect-repo`, select Bitbucket, provide workspace and repo slugs
 
 ---
 
